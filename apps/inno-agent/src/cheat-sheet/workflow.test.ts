@@ -13,7 +13,10 @@ vi.mock("node:worker_threads", async () => {
 			queueMicrotask(() => {
 				if (workerData.action === "save") writeJson(workerData.path, workerData.data);
 				this.emit("message", { ok: true, data: {
-					pages: [{ pageNumber: 1, text: "AVL 旋转" }],
+					pages: [{ pageNumber: 1, text: workerData.path.endsWith("exam.pdf") ? "纸型：A4，必须单面，最多 1 张"
+						: workerData.path.endsWith("authority.pdf") ? "考试中步骤为先右旋"
+							: workerData.path.endsWith("second.pdf") ? "先右旋"
+								: workerData.path.endsWith("first.pdf") ? "先左旋" : "AVL 旋转" }],
 				} });
 				this.emit("exit", 0);
 			});
@@ -46,14 +49,14 @@ async function setup(print = vi.fn(async () => pdf()), course?: string) {
 	await writeFile(resolve(root, "AVL.pdf"), pdf());
 	const generate = vi.fn(async (prompt: string) => {
 		const base = {
-			topics: [{ title: "AVL 旋转", core: "失衡时用旋转恢复平衡", detail: "按插入路径选择单旋或双旋。", sources: ["S1:P1"], required: true, optional: false }],
-			excluded: [], conflicts: [], clarification: "", changes: "",
+			topics: [{ title: "AVL 旋转", core: "失衡时用旋转恢复平衡", detail: "按插入路径选择单旋或双旋。", sources: ["S1:P1"], optional: false }],
+			excluded: [], conflicts: [], clarification: "", changes: "", examPrint: {},
 		};
 		if (prompt.includes('"baseDraft"')) {
 			base.topics[0].detail = "自评对 LR 步骤不熟，按插入路径把两次旋转分步记。[W1]";
 			base.topics[0].sources.push("W1");
 		}
-		return base;
+		return base as Omit<typeof base, "examPrint" | "conflicts"> & Record<string, unknown>;
 	});
 	const evidence = vi.fn(async () => ({
 		learning: [{ topic: "AVL 旋转", id: "ev1", event: "e1", kind: "self_report", concept: "avl", result: "partial" }],
@@ -62,7 +65,7 @@ async function setup(print = vi.fn(async () => pdf()), course?: string) {
 	const deps = { generate, print, evidence };
 	const workflow = new CheatSheetWorkflow(root, root, deps);
 	await workflow.initialize();
-	await workflow.dispatch({ action: "read", scope: "旋转", required: "AVL", course, settings: defaultSettings,
+	await workflow.dispatch({ action: "read", scope: "旋转", course, settings: defaultSettings,
 		selections: [{ path: "AVL.pdf", exam: false, kind: "workspace" }] });
 	return { workflow, root, deps };
 }
@@ -108,32 +111,252 @@ describe("Cheat Sheet workflow", () => {
 		await expect(workflow.dispatch({ action: "confirm", version: wrong.version })).rejects.toThrow();
 	});
 
-	it("blocks an over-page proof and enforces protected details", async () => {
-		const { workflow } = await setup(vi.fn(async () => pdf(595, 842, 2)));
+	it("requires fresh pagination after omitting details and keeps every core", async () => {
+		const print = vi.fn(async (content: string) => pdf(595, 842, content.includes("按插入路径") ? 2 : 1));
+		const { workflow, deps } = await setup(print);
+		const original = await deps.generate("fixture");
+		const topics = [
+			{ title: "AVL 旋转", core: "失衡时用旋转恢复平衡", detail: "按插入路径选择单旋或双旋。", sources: ["S1:P1"], optional: false },
+			{ title: "AVL 平衡条件", core: "左右子树高度差不超过一", detail: "维护子树高度。", sources: ["S1:P1"], optional: false },
+		];
+		deps.generate.mockResolvedValueOnce({ ...original, topics });
 		await workflow.dispatch({ action: "generate" });
 		const version = workflow.view().draft!.version;
-		await expect(workflow.dispatch({ action: "layout", version, settings: defaultSettings, omissions: [0] })).rejects.toThrow();
 		await workflow.dispatch({ action: "layout", version, settings: defaultSettings });
 		const proof = workflow.view().preview!;
 		expect(proof.attempts).toEqual([2, 2, 2]);
 		expect(proof.valid).toBe(false);
+		await expect(workflow.dispatch({ action: "confirm", version: proof.version })).rejects.toThrow();
 		await expect(workflow.deliver(proof.version, true)).rejects.toThrow();
-		await workflow.dispatch({ action: "layout", version, settings: { ...defaultSettings, duplex: true } });
+		await workflow.dispatch({ action: "layout", version, settings: defaultSettings, omissions: [0] });
+		const current = workflow.view().preview!;
+		expect(current.attempts).toEqual([1]);
+		expect(workflow.view().printOmissions).toEqual([0]);
+		const printed = print.mock.lastCall![0];
+		for (const topic of topics) expect(printed).toContain(topic.core);
+		expect(printed).not.toContain("按插入路径");
+		await expect(workflow.dispatch({ action: "confirm", version: proof.version })).rejects.toThrow();
+		await workflow.dispatch({ action: "confirm", version: current.version });
+		expect(await workflow.deliver(current.version, true)).toEqual(pdf());
+		expect(workflow.view().candidates?.[0]).toMatchObject({ title: "AVL 旋转", detail: topics[0].detail });
+		await workflow.dispatch({ action: "layout", version, settings: defaultSettings, omissions: [] });
+		expect(workflow.view().preview?.valid).toBe(false);
+		await expect(workflow.deliver(current.version, true)).rejects.toThrow();
+	});
+
+	it("keeps verified exam attachment restrictions through revisions and restart", async () => {
+		const { workflow, deps, root } = await setup();
+		const quote = "纸型：A4，必须单面，最多 1 张";
+		await writeFile(resolve(root, "exam.pdf"), pdf());
+		const selections = [{ path: "AVL.pdf", exam: false, kind: "workspace" }, { path: "exam.pdf", exam: true, kind: "workspace" }];
+		await workflow.dispatch({ action: "read", scope: "旋转", settings: defaultSettings, selections });
+		const original = await deps.generate("fixture");
+		const restricted = { ...original, examPrint: { paper: "A4", maxSheets: 1, singleSided: true },
+			examEvidence: ["paper", "maxSheets", "singleSided"].map((field) => ({ field, source: "E2:P1", quote })) };
+		deps.generate.mockResolvedValueOnce(restricted);
+		await workflow.dispatch({ action: "generate" });
+		expect(workflow.view().examReview?.evidence[0].where).toBe("exam.pdf 原件第 1 页");
+		const { examPrint: _examPrint, ...withoutExam } = original;
+		for (const output of [withoutExam, { ...withoutExam, examPrint: { paper: "A4" } },
+			{ ...withoutExam, examPrint: { paper: "Letter", maxSheets: 3, singleSided: false } }]) {
+			deps.generate.mockResolvedValueOnce(output);
+			await workflow.dispatch({ action: "revise", version: workflow.view().draft!.version, instruction: "补充旋转步骤" });
+		}
+		const restored = new CheatSheetWorkflow(root, root, deps);
+		await restored.initialize();
+		const version = restored.view().draft!.version;
+		for (const settings of [{ ...defaultSettings, paper: "Letter" }, { ...defaultSettings, duplex: true }, { ...defaultSettings, sheets: 2 }]) {
+			await expect(restored.dispatch({ action: "layout", version, settings })).rejects.toThrow("考试限制");
+		}
+		expect(deps.print).not.toHaveBeenCalled();
+		deps.generate.mockResolvedValueOnce({ ...withoutExam, layoutProposal: { font: "serif" } });
+		await restored.dispatch({ action: "revise", version, instruction: "换宋体" });
+		expect(restored.view().draft?.version).toBe(version);
+		expect(restored.view().examReview?.limits).toEqual(restricted.examPrint);
+		await restored.dispatch({ action: "layout", version, settings: defaultSettings });
+		const preview = restored.view().preview!;
+		await restored.dispatch({ action: "confirm", version: preview.version });
+		expect(await restored.deliver(preview.version, true)).toEqual(await restored.deliver(preview.version, false));
+		await restored.dispatch({ action: "read", scope: "纸型：Letter", settings: defaultSettings, selections: selections.slice(0, 1) });
+		deps.generate.mockResolvedValueOnce({ ...withoutExam, examPrint: { paper: "Letter" },
+			examEvidence: [{ field: "paper", source: "scope", quote: "纸型：Letter" }] });
+		await restored.dispatch({ action: "generate" });
+		expect(restored.view().examIssue).toContain("冲突");
+		await expect(restored.dispatch({ action: "confirm", version: preview.version })).rejects.toThrow();
+		await expect(restored.deliver(preview.version, true)).rejects.toThrow();
+		expect(await restored.deliver(preview.version, false)).toEqual(pdf());
+	});
+
+	it.each([
+		["empty", {}, []],
+		["partial", { paper: "A4" }, [{ field: "paper", source: "E2:P1", quote: "纸型：A4" }]],
+		["opposite", { singleSided: false }, [{ field: "singleSided", source: "E2:P1", quote: "必须单面" }]],
+	])("blocks %s initial exam extraction", async (_name, examPrint, examEvidence) => {
+		const { workflow, root, deps } = await setup();
+		await writeFile(resolve(root, "exam.pdf"), pdf());
+		await workflow.dispatch({ action: "generate" });
+		await workflow.dispatch({ action: "layout", version: workflow.view().draft!.version, settings: defaultSettings });
+		const old = workflow.view().preview!;
+		await workflow.dispatch({ action: "confirm", version: old.version });
+		deps.print.mockClear();
+		const settings = { ...defaultSettings, duplex: true };
+		await workflow.dispatch({ action: "read", scope: "旋转", settings, selections: [
+			{ path: "AVL.pdf", exam: false, kind: "workspace" }, { path: "exam.pdf", exam: true, kind: "workspace" },
+		] });
+		deps.generate.mockResolvedValueOnce({ ...await deps.generate("fixture"), examPrint, examEvidence });
+		await workflow.dispatch({ action: "generate" });
+		await expect(workflow.dispatch({ action: "layout", settings, version: workflow.view().draft!.version })).rejects.toThrow("核对");
+		expect(deps.print).not.toHaveBeenCalled();
+		expect(workflow.view().examReview?.reviewSources?.some((source) => source.text.includes("必须单面"))).toBe(true);
+		await expect(workflow.dispatch({ action: "confirm", version: old.version })).rejects.toThrow();
+		await expect(workflow.deliver(old.version, true)).rejects.toThrow();
+		expect(await workflow.deliver(old.version, false)).toEqual(pdf());
+	});
+
+	it("allows an exam attachment that specifies topics without a printing requirement", async () => {
+		const { workflow, root } = await setup();
+		await writeFile(resolve(root, "scope.pdf"), pdf());
+		await workflow.dispatch({ action: "read", scope: "旋转", settings: defaultSettings, selections: [
+			{ path: "AVL.pdf", exam: false, kind: "workspace" }, { path: "scope.pdf", exam: true, kind: "workspace" },
+		] });
+		await workflow.dispatch({ action: "generate" });
+		expect(workflow.view().examReview).toMatchObject({ limits: {}, evidence: [] });
+		expect(workflow.view().examIssue).toBeUndefined();
+		await workflow.dispatch({ action: "layout", version: workflow.view().draft!.version, settings: defaultSettings });
+		const version = workflow.view().preview!.version;
+		await workflow.dispatch({ action: "confirm", version });
+		expect(await workflow.deliver(version, true)).toEqual(pdf());
+	});
+
+	it("restores verifiable legacy proofs without reviving old topic flags", async () => {
+		const { workflow, root, deps } = await setup();
+		await workflow.dispatch({ action: "generate" });
+		await workflow.dispatch({ action: "layout", version: workflow.view().draft!.version, settings: defaultSettings });
+		const proof = workflow.view().preview!;
+		await workflow.dispatch({ action: "confirm", version: proof.version });
+		const path = resolve(root, "current.json");
+		const { readJsonAsync, writeJson } = await import("../storage/file-store.js");
+		const saved = await readJsonAsync<Record<string, any>>(path, {});
+		delete saved.examReview;
+		saved.inputs.scope = "纸型：A4，必须单面，最多 1 张";
+		saved.inputs.required = "AVL";
+		saved.draft.topics[0].required = true;
+		saved.draft.examPrint = { paper: "A4", maxSheets: 1, singleSided: true };
+		writeJson(path, saved);
+		const restored = new CheatSheetWorkflow(root, root, deps);
+		await restored.initialize();
+		expect(restored.view().draft?.markdown).toContain("AVL.pdf 原件第 1 页");
+		expect(restored.view().draft?.markdown).not.toContain("必留");
+		expect(restored.view().inputs).not.toHaveProperty("required");
+		expect(await restored.deliver(proof.version, true)).toEqual(pdf());
+		saved.inputs.scope = "禁止使用纸型：A4；必须使用 Letter";
+		saved.draft.examPrint = { paper: "A4" };
+		writeJson(path, saved);
+		const unverified = new CheatSheetWorkflow(root, root, deps);
+		await unverified.initialize();
+		expect(unverified.view().examIssue).toContain("无法核验");
+		expect(await unverified.deliver(proof.version, false)).toEqual(pdf());
+		await expect(unverified.deliver(proof.version, true)).rejects.toThrow();
+		await expect(unverified.dispatch({ action: "confirm", version: proof.version })).rejects.toThrow();
+	});
+
+	it.each([false, true])("resolves sourced disagreements and respects exam authority (%s)", async (authority) => {
+		const print = vi.fn(async (_content: string) => pdf());
+		const { workflow, root, deps } = await setup(print);
+		const names = ["first.pdf", "second.pdf", ...(authority ? ["authority.pdf"] : [])];
+		for (const name of names) await writeFile(resolve(root, name), pdf());
+		const selections = names.map((path) => ({ path, exam: path === "authority.pdf", kind: "workspace" }));
+		await workflow.dispatch({ action: "read", scope: "旋转", settings: defaultSettings, selections });
+		const base = await deps.generate("fixture");
+		const options = [
+			{ claim: "先左旋", condition: "固定同一插入路径", source: "S1:P1", quote: "先左旋" },
+			{ claim: "先右旋", condition: "固定同一插入路径", source: "S2:P1", quote: "先右旋" },
+		];
+		const conflict = { title: "旋转次序", reason: "同一路径下次序冲突", sources: ["S1:P1", "S2:P1"], options,
+			exam: authority ? { ...options[1], source: "E3:P1", quote: "考试中步骤为先右旋" } : undefined };
+		const output = { ...base, conflicts: [conflict] };
+		deps.generate.mockResolvedValueOnce(output);
+		await workflow.dispatch({ action: "generate" });
+		const first = workflow.view().draft!;
+		expect(first.markdown).toContain("first.pdf 原件第 1 页");
+		expect(first.markdown).toContain("second.pdf 原件第 1 页");
+		expect(first.markdown).toContain("固定同一插入路径");
+		expect(first.markdown).toContain("失衡时用旋转恢复平衡");
+		if (authority) {
+			expect(first.conflicts[0].selected).toBe(2);
+			await expect(workflow.dispatch({ action: "chooseConflict", version: first.version, index: 0, option: 0 })).rejects.toThrow();
+		} else {
+			await expect(workflow.dispatch({ action: "layout", version: first.version, settings: defaultSettings })).rejects.toThrow();
+			await workflow.dispatch({ action: "chooseConflict", version: first.version, index: 0, option: 0 });
+		}
+		const restored = new CheatSheetWorkflow(root, root, deps);
+		await restored.initialize();
+		const version = restored.view().draft!.version;
+		await restored.dispatch({ action: "revise", version, instruction: "补充其他主题" });
+		const draft = restored.view().draft!;
+		expect(draft.conflicts[0].selected).toBe(authority ? 2 : 0);
+		await restored.dispatch({ action: "layout", version: draft.version, settings: defaultSettings });
+		expect(print.mock.lastCall![0]).toContain(authority ? "先右旋" : "先左旋");
+		expect(print.mock.lastCall![0]).not.toContain(authority ? "先左旋" : "先右旋");
+		if (!authority) {
+			await writeFile(resolve(root, "replacement.pdf"), pdf());
+			await restored.dispatch({ action: "read", scope: "旋转", settings: defaultSettings, selections: [
+				{ path: "replacement.pdf", exam: false, kind: "workspace" }, selections[1],
+			] });
+			const changed = { ...conflict, options: [{ ...options[0], claim: "AVL 旋转", quote: "AVL 旋转" }, options[1]] };
+			deps.generate.mockResolvedValueOnce({ ...base, conflicts: [changed] });
+			await restored.dispatch({ action: "generate" });
+			expect(restored.view().draft?.conflicts[0].selected).toBeUndefined();
+			await expect(restored.dispatch({ action: "layout", version: restored.view().draft!.version, settings: defaultSettings })).rejects.toThrow();
+		}
+	});
+
+	it("keeps separately conditioned course statements as ordinary topics", async () => {
+		const { workflow, deps } = await setup();
+		const base = await deps.generate("fixture");
+		deps.generate.mockResolvedValueOnce({ ...base, topics: [
+			{ ...base.topics[0], title: "LL", core: "LL 前提下选择右旋" },
+			{ ...base.topics[0], title: "RR", core: "RR 前提下选择左旋" },
+		] });
+		await workflow.dispatch({ action: "generate" });
+		expect(workflow.view().draft?.conflicts).toEqual([]);
+		expect(workflow.view().draft?.markdown).toContain("LL 前提下");
+		expect(workflow.view().draft?.markdown).toContain("RR 前提下");
+		await workflow.dispatch({ action: "layout", version: workflow.view().draft!.version, settings: defaultSettings });
 		expect(workflow.view().preview?.valid).toBe(true);
 	});
 
-	it("enforces explicit exam print restrictions during re-layout", async () => {
-		const { workflow, deps } = await setup();
-		const original = await deps.generate("fixture");
-		const restricted = { ...original, examPrint: { paper: "A4", maxSheets: 1, singleSided: true } };
-		deps.generate.mockResolvedValueOnce(restricted);
+	it("serializes delayed reprints and retries a failed print without regenerating", async () => {
+		const { workflow, deps, root } = await setup();
 		await workflow.dispatch({ action: "generate" });
 		const version = workflow.view().draft!.version;
-		for (const settings of [{ ...defaultSettings, paper: "Letter" }, { ...defaultSettings, duplex: true }]) {
-			await expect(workflow.dispatch({ action: "layout", version, settings })).rejects.toThrow("考试限制");
-		}
 		await workflow.dispatch({ action: "layout", version, settings: defaultSettings });
-		expect(workflow.view().preview?.valid).toBe(true);
+		const old = workflow.view().preview!;
+		let unblock!: () => void;
+		let started!: () => void;
+		const barrier = new Promise<void>((resolve) => { unblock = resolve; });
+		const ready = new Promise<void>((resolve) => { started = resolve; });
+		deps.print.mockImplementationOnce(async () => { started(); await barrier; return pdf(); });
+		const first = workflow.dispatch({ action: "layout", version, settings: { ...defaultSettings, font: "serif" } });
+		await ready;
+		expect(workflow.view()).toMatchObject({ busy: "print", current: false, preview: { version: old.version } });
+		const stale = expect(workflow.dispatch({ action: "confirm", version: old.version })).rejects.toThrow();
+		deps.print.mockRejectedValueOnce(new Error("temporary printer failure"));
+		const latest = expect(workflow.dispatch({ action: "layout", version, settings: { ...defaultSettings, columns: 2 } })).rejects.toThrow();
+		unblock();
+		await first;
+		await stale;
+		await latest;
+		const last = workflow.view().preview!;
+		expect(last.settings.font).toBe("serif");
+		expect(await workflow.deliver(last.version, false)).toEqual(pdf());
+		const restored = new CheatSheetWorkflow(root, root, deps);
+		await restored.initialize();
+		expect(restored.view().draft?.version).toBe(version);
+		expect(restored.view().preview?.version).toBe(last.version);
+		await restored.dispatch({ action: "layout", version, settings: restored.view().inputs.settings });
+		expect(restored.view().preview?.settings.columns).toBe(2);
+		expect(deps.generate).toHaveBeenCalledTimes(1);
 	});
 
 	it("refines an existing theme with traceable L1 and same-theme Wiki evidence", async () => {

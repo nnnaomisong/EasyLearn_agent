@@ -61,16 +61,19 @@ markdown.use({ renderer: {
 export function printHtml(content: string, settings: PrintSettings, size: number) {
 	const [width, height] = paperSize(settings);
 	const fonts = settings.font === "serif" ? '"Songti SC","Noto Serif CJK SC",serif' : '"PingFang SC","Noto Sans CJK SC",sans-serif';
+	// Tighten vertical spacing on the smallest trial while leaving semantic
+	// Markdown breaks, table cells, and formula text intact.
+	const compact = size <= 9;
 	const html = markdown.Parser.parse(Lexer.lex(content, markdown.defaults), markdown.defaults);
 	return `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
 <style>
 @page { size: ${width}mm ${height}mm; margin: 9mm; }
-body { margin: 0; font: ${size}pt/1.32 ${fonts}; overflow-wrap: anywhere; }
+body { margin: 0; font: ${size}pt/${compact ? 1.23 : 1.32} ${fonts}; overflow-wrap: anywhere; }
 main { columns: ${settings.columns}; column-gap: 4mm; }
 h1 { font-size: 1.5em; margin: 0 0 .6em; }
-h2, h3 { font-size: 1.15em; margin: .65em 0 .25em; break-after: avoid; }
-p, ul, ol, pre, table { margin: 0 0 .4em; }
+h2, h3 { font-size: 1.15em; margin: ${compact ? ".45em 0 .18em" : ".65em 0 .25em"}; break-after: avoid; }
+p, ul, ol, pre, table { margin: 0 0 ${compact ? ".24em" : ".4em"}; }
 ul, ol { padding-inline-start: 1.2em; }
 table { width: 100%; table-layout: fixed; border-collapse: collapse; }
 td, th { border: .5pt solid; padding: .12em .2em; }

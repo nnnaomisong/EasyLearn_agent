@@ -1,19 +1,24 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import "../../i18n/index.js";
 import "../../app.css";
 import { Button, Checkbox, Input, Select, SelectContent, SelectOption, SelectTrigger, SelectValue, Textarea, TooltipProvider } from "../ui/index.js";
 import PdfPreview from "../office/PdfPreview.js";
 import "./sheet.css";
+import { reconcileInputs, reconcileOmissions } from "./reconcile-record.js";
 
 type Settings = { paper: string; landscape: boolean; sheets: number; duplex: boolean; columns: number; font: string };
 type FileRef = { path: string; name: string; exam: boolean; kind: "workspace" | "upload" };
 type State = {
-	inputs: { course?: string; scope: string; required: string; selections: FileRef[]; settings: Settings };
+	examIssue?: string;
+	examReview?: { evidence: Array<{ field: string; where: string; quote: string }>; issue?: string; reviewSources?: Array<{ where: string; text: string }> };
+	inputs: { course?: string; scope: string; selections: FileRef[]; settings: Settings };
 	revision: number; gapsAccepted: boolean; busy?: string; error?: { message: string }; gaps: string[]; sourceCount: number; current: boolean;
 	reviewed?: string; confirmed?: string; printOmissions: number[];
-	draft?: { version: string; markdown: string; conflicts: string[]; clarification: string;
-		topics: Array<{ title: string; required: boolean; detail: string }> };
+	candidates?: Array<{ i: number; title: string; detail: string; reason: string }>;
+	draft?: { version: string; markdown: string; clarification: string;
+		conflicts: Array<{ title: string; selected?: number; options?: Array<{ claim: string; condition: string; where?: string }> }>;
+		topics: Array<{ title: string; detail: string }> };
 	preview?: { version: string; valid: boolean; sizes: { width: number; height: number }[]; attempts: number[]; fontSize: number; settings: Settings; adjustments?: string[] };
 };
 
@@ -33,6 +38,7 @@ function Choice({ label, value, change, children }: { label: string; value: stri
 
 function Sheet() {
 	const [state, setState] = useState<State>();
+	const latest = useRef<State | undefined>(undefined);
 	const [inputs, setInputs] = useState<State["inputs"]>();
 	const [files, setFiles] = useState<string[]>([]);
 	const [picked, setPicked] = useState("");
@@ -43,19 +49,31 @@ function Sheet() {
 	const [omissions, setOmissions] = useState<number[]>([]);
 	const [dark, setDark] = useState(false);
 
+	function sync(next: State, submitted = false) {
+		const previous = latest.current;
+		if (previous && next.revision < previous.revision) return;
+		latest.current = next;
+		setState(next);
+		setInputs((local) => !submitted && local && previous
+			? reconcileInputs(local, previous.inputs, next.inputs) : next.inputs);
+		setOmissions((local) => !submitted && previous ? reconcileOmissions(local, previous, next) : next.printOmissions);
+		setAcceptGaps((local) => !submitted && previous && local !== previous.gapsAccepted ? local : next.gapsAccepted);
+	}
+
 	useEffect(() => {
-		void api<State>("/state").then((data) => {
-			setState(data);
-			setInputs(data.inputs);
-			setOmissions(data.printOmissions);
-			setAcceptGaps(data.gapsAccepted);
-		}).catch((e: Error) => setError(e.message));
+		void api<State>("/state").then((data) => sync(data)).catch((e: Error) => setError(e.message));
 		void api<string[]>("/files").then(setFiles).catch((e: Error) => setError(e.message));
 	}, []);
 	useEffect(() => {
 		if (!state?.busy && !working) return;
-		const timer = window.setInterval(() => { void api<State>("/state").then((next) =>
-			setState((old) => !old || next.revision >= old.revision ? next : old)).catch(() => undefined); }, 600);
+		let pending = false;
+		const timer = window.setInterval(async () => {
+			if (pending) return;
+			pending = true;
+			try { sync(await api<State>("/state")); }
+			catch { /* Keep the last complete snapshot until the next poll. */ }
+			finally { pending = false; }
+		}, 600);
 		return () => clearInterval(timer);
 	}, [state?.busy, working]);
 	useEffect(() => { document.documentElement.dataset.theme = dark ? "dark" : "light"; }, [dark]);
@@ -74,13 +92,10 @@ function Sheet() {
 					method: "POST", headers: { "X-Cheat-Sheet": "1", "Content-Type": "application/json" },
 					body: JSON.stringify({ action, ...data }),
 				});
-				setState(next);
-				setInputs(next.inputs);
-				setOmissions(next.printOmissions);
-				setAcceptGaps(next.gapsAccepted);
+				sync(next, action === "read" || action === "layout");
 				if (action === "revise") setInstruction("");
 			} catch (e) {
-				setState(await api<State>("/state"));
+				sync(await api<State>("/state"));
 				throw e;
 			}
 		});
@@ -109,9 +124,9 @@ function Sheet() {
 	const busy = working || !!state.busy;
 	const layoutDirty = JSON.stringify(inputs.settings) !== JSON.stringify(state.inputs.settings);
 	const printingDirty = layoutDirty || JSON.stringify(omissions) !== JSON.stringify(state.printOmissions);
-	const inputDirty = inputs.course !== state.inputs.course || inputs.scope !== state.inputs.scope || inputs.required !== state.inputs.required
+	const inputDirty = inputs.course !== state.inputs.course || inputs.scope !== state.inputs.scope
 		|| JSON.stringify(inputs.selections) !== JSON.stringify(state.inputs.selections);
-	const canLayout = !busy && !!draft && !draft.clarification && !draft.conflicts.length && !inputDirty;
+	const canLayout = !busy && !!draft && !draft.clarification && draft.conflicts.every(({ selected }) => selected !== undefined) && !state.examReview?.issue && !inputDirty;
 	const pdf = preview && `${base}/pdf?version=${preview.version}`;
 	const confirmed = preview && state.current && !printingDirty && !inputDirty && state.confirmed === preview.version;
 
@@ -138,7 +153,6 @@ function Sheet() {
 						</div>)}
 						<label>课程（用于匹配学情与 Wiki）<Input value={inputs.course ?? ""} onChange={(e) => setInputs({ ...inputs, course: e.target.value })} /></label>
 						<label>考试范围与限制<Textarea rows={3} value={inputs.scope} onChange={(e) => setInputs({ ...inputs, scope: e.target.value })} /></label>
-						<label>必留知识点<Input value={inputs.required} onChange={(e) => setInputs({ ...inputs, required: e.target.value })} /></label>
 						<Button disabled={busy || !inputs.selections.some((f) => !f.exam)} onClick={() => void act("read", inputs)}>读取课件</Button>
 					</fieldset>
 					{state.sourceCount > 0 && <p>可读资料位置 {state.sourceCount} 处</p>}
@@ -173,7 +187,21 @@ function Sheet() {
 			<div className="sheet-stack">
 				{draft && <section className="sheet-panel">
 					<h2>Markdown 草稿</h2>
+					{state.examIssue && <p role="status">{state.examIssue}</p>}
+					{state.examReview?.evidence.length ? <ul aria-label="考试打印依据">{state.examReview.evidence.map(({ field, where, quote }) =>
+						<li key={field}>{where} · {quote}</li>)}</ul> : null}
+					{state.examReview?.reviewSources?.map(({ where, text }, index) => <details key={index}>
+						<summary>{where}</summary><pre className="sheet-markdown">{text}</pre>
+					</details>)}
 					<pre tabIndex={0} className="sheet-markdown">{draft.markdown}</pre>
+					{draft.conflicts.map((conflict, index) => conflict.options && conflict.selected !== 2 && <fieldset key={index} disabled={busy || inputDirty}>
+						<legend>{conflict.title}的课件口径</legend>
+						{conflict.options.map((option, i) => <div className="sheet-row" key={i}>
+							<span>{option.claim} · {option.condition} · {option.where}</span>
+							<Button aria-pressed={conflict.selected === i}
+								onClick={() => void act("chooseConflict", { version: draft.version, index, option: i })}>采用说法 {i + 1}</Button>
+						</div>)}
+					</fieldset>)}
 					<label>改稿要求<Textarea rows={2} value={instruction} onChange={(e) => setInstruction(e.target.value)} /></label>
 					<div className="sheet-row">
 						<Button disabled={busy || inputDirty || !instruction.trim()} onClick={() => void act("revise", { version: draft.version, instruction })}>提交改稿</Button>
@@ -185,12 +213,19 @@ function Sheet() {
 					<h2>PDF {state.current && !printingDirty && !inputDirty ? "预览" : "旧版参考"}</h2>
 					<p>{preview.sizes.length} 页 · {preview.fontSize} pt · {preview.valid ? "通过验页" : "未通过验页"}{preview.attempts.length > 1 && ` · 试排页数 ${preview.attempts.join(" → ")}`}</p>
 					{preview.adjustments?.length ? <p>{preview.adjustments.join(" · ")}</p> : null}
-					{(!preview.valid || omissions.length > 0 || state.printOmissions.length > 0) && draft && <fieldset disabled={busy}>
-						<legend>可移出打印版的附加条目</legend>
-						{draft.topics.map((t, i) => !t.required && t.detail && <label key={i}>
-							<Checkbox checked={omissions.includes(i)} onChange={(e) => setOmissions(e.target.checked ? [...omissions, i] : omissions.filter((n) => n !== i))} />
-							{t.title}（保留核心知识）
-						</label>)}
+					{!!state.candidates?.length && draft && <fieldset disabled={!canLayout}>
+						<legend>打印版附加条目</legend>
+						{state.candidates.map((candidate) => <div key={candidate.i}>
+							<label>
+								<Checkbox checked={omissions.includes(candidate.i)} onChange={(e) => {
+									const next = e.target.checked ? [...omissions, candidate.i] : omissions.filter((i) => i !== candidate.i);
+									void act("layout", { version: draft.version, settings: inputs.settings, omissions: next });
+								}} />
+								移出 {candidate.title} 的附加说明
+							</label>
+							<p>建议依据 · {candidate.reason}</p>
+							<pre className="sheet-markdown">{candidate.detail}</pre>
+						</div>)}
 					</fieldset>}
 					{layoutDirty && <Button disabled={busy} onClick={() => settings(preview.settings)}>恢复预览版式</Button>}
 					<div className="sheet-pdf"><PdfPreview url={pdf!} name="Cheat Sheet" /></div>
