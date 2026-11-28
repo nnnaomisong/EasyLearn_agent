@@ -1,0 +1,37 @@
+body #cheat-root {
+	height: 100dvh;
+	overflow: auto;
+	background: var(--inno-background);
+	color: var(--inno-text);
+}
+.sheet-shell {
+	max-width: 80rem;
+	min-height: 100dvh;
+	margin-inline: auto;
+	padding: 1.5rem;
+}
+.sheet-shell header { justify-content: space-between; margin-bottom: 1rem; }
+.sheet-shell h1 { font-size: var(--inno-font-size-body-lg); font-weight: 650; }
+.sheet-shell h2 { font-size: var(--inno-font-size-body-md); font-weight: 650; }
+.sheet-columns { display: grid; grid-template-columns: minmax(0, 22rem) minmax(0, 1fr); gap: 1rem; }
+.sheet-stack, .sheet-panel, .sheet-panel fieldset { display: grid; align-content: start; gap: .75rem; min-width: 0; }
+.sheet-panel { padding: 1rem; border: 1px solid var(--inno-border); border-radius: var(--radius-lg); background: var(--inno-surface); }
+.sheet-row { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+.sheet-panel label { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.sheet-panel label > textarea, .sheet-panel label > input:not([type=checkbox],[type=number]) { width: 100%; }
+.sheet-panel input[type=number] { width: 4rem; }
+.sheet-panel ul { list-style: disc inside; }
+.sheet-panel a { color: var(--inno-accent); text-decoration: underline; }
+.sheet-markdown {
+	max-height: 27rem;
+	overflow: auto;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	padding: .75rem;
+	background: var(--inno-surface-muted);
+}
+.sheet-status { margin-bottom: .75rem; }
+.sheet-pdf { height: min(75dvh, 55rem); min-height: 20rem; }
+@media (max-width: 54rem) {
+	.sheet-columns { grid-template-columns: minmax(0, 1fr); }
+}
