@@ -4,6 +4,7 @@ import { useDragDropManager } from "react-dnd";
 import type { AppPage } from "../stores/app-store.js";
 import { Spinner } from "./ui/Spinner.js";
 
+const CheatSheetPage = lazy(() => import("./cheat-sheet/CheatSheetPage.js"));
 const Notebook = lazy(() => import("./Notebook.js").then((mod) => ({ default: mod.Notebook })));
 const JobsPanel = lazy(() => import("./JobsPanel.js").then((mod) => ({ default: mod.JobsPanel })));
 const LearnerProfilePanel = lazy(() => import("./LearnerProfilePanel.js").then((mod) => ({ default: mod.LearnerProfilePanel })));
@@ -13,6 +14,7 @@ export type FeaturePageId = Exclude<AppPage, "chat">;
 
 const PAGE_TITLE_KEYS: Record<FeaturePageId, string> = {
 	notebook: "notebook.title",
+	"cheat-sheet": "nav.cheatSheet",
 	skills: "skills.title",
 	learner: "profile.title",
 	jobs: "jobs.title",
@@ -31,6 +33,8 @@ function PageContent({ page }: { page: FeaturePageId }) {
 	// workspace panel, so page transitions never register a second HTML5 backend.
 	const dndManager = useDragDropManager();
 	switch (page) {
+		case "cheat-sheet":
+			return <CheatSheetPage />;
 		case "notebook":
 			return <Notebook />;
 		case "skills":

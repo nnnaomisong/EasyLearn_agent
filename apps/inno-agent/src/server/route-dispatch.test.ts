@@ -28,6 +28,7 @@ function makeHandlers() {
 		commands: vi.fn<RouteHandlers["commands"]>().mockResolvedValue(false),
 		btw: vi.fn<RouteHandlers["btw"]>().mockResolvedValue(false),
 		chat: vi.fn<RouteHandlers["chat"]>().mockResolvedValue(false),
+		"cheat-sheet": vi.fn<RouteHandlers["cheat-sheet"]>().mockResolvedValue(false),
 	} satisfies RouteHandlers;
 }
 

@@ -9,6 +9,7 @@ import { readJsonAsync } from "../storage/file-store.js";
 import type { EvidenceResult } from "./evidence.js";
 import { CheatSheetWorkflow, supportsSource, worker } from "./workflow.js";
 import { printPdf } from "./print.js";
+import { standaloneSourceLimits } from "../shared/cheat-sheet.js";
 
 const [config, workspace, storage, chrome = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"] = process.argv.slice(2);
 if (!config || !workspace || !storage) throw new Error("用法：standalone.js <配置目录> <工作区目录> <制作记录目录> [Chrome 路径]");
@@ -101,7 +102,7 @@ async function handle(req: IncomingMessage, res: ServerResponse) {
 			const file = `${randomUUID()}-${name}`;
 			const path = await resolveContainedPathAsync(uploads, file);
 			if (!path) throw new CheatSheetError("上传路径不可用", "BAD_PATH");
-			const bytes = await body(req, 25 * 1024 * 1024);
+			const bytes = await body(req, standaloneSourceLimits.bytes);
 			await writeFile(path, bytes, { flag: "wx", mode: 0o600 });
 			return send(res, 201, { path: file, name, kind: "upload", exam: false });
 		}

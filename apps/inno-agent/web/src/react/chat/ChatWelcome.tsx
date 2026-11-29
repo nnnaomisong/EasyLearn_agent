@@ -30,7 +30,7 @@ export function ChatWelcome({
 				<div className="inno-chat-welcome-layout w-full max-w-[760px]">
 					<div className="inno-chat-welcome-stage">
 						<div className="inno-chat-welcome-heading">
-							<div className="inno-chat-welcome-brand mb-4 flex h-12 w-12 select-none items-center justify-center rounded-xl border border-[var(--inno-border)] bg-[var(--inno-surface)] text-base font-semibold text-[var(--inno-text)] shadow-sm">IA</div>
+							<div className="inno-chat-welcome-brand mb-4 flex h-12 w-12 select-none items-center justify-center rounded-xl border border-[var(--inno-border)] bg-[var(--inno-surface)] text-base font-semibold text-[var(--inno-text)] shadow-sm">EL</div>
 							<h1 className="text-[28px] font-normal tracking-wide text-[var(--inno-text)]">{t("welcome.greeting")}</h1>
 
 							{questionHint}

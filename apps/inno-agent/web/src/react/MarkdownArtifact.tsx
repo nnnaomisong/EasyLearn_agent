@@ -20,6 +20,8 @@ export interface MarkdownArtifactProps {
 	animate?: boolean;
 	/** Compact surfaces (thinking/question cards) hide heavy block controls. */
 	compact?: boolean;
+	/** Use single-dollar formulas for documents generated with that syntax. */
+	singleDollarMath?: boolean;
 	className?: string;
 }
 
@@ -183,8 +185,9 @@ class MarkdownErrorBoundary extends Component<MarkdownErrorBoundaryProps, Markdo
 	}
 }
 
-export function MarkdownArtifact({ content, streaming = false, animate, compact = false, className }: MarkdownArtifactProps) {
-	const mathSingleDollar = useStoreSnapshot(settingsStore, () => settingsStore.settings?.ui?.mathSingleDollar === true);
+export function MarkdownArtifact({ content, streaming = false, animate, compact = false, className, singleDollarMath }: MarkdownArtifactProps) {
+	const configuredSingleDollar = useStoreSnapshot(settingsStore, () => settingsStore.settings?.ui?.mathSingleDollar === true);
+	const mathSingleDollar = singleDollarMath ?? configuredSingleDollar;
 	const unwrappedContent = useMemo(() => unwrapRedundantEChartsFence(wrapRawSvgBlocks(content)), [content]);
 	// Match Cherry Studio's long-stream guard: once a live answer is very large,
 	// skip whole-document transforms and leave incremental parsing to Streamdown.
@@ -217,6 +220,7 @@ export function MarkdownArtifact({ content, streaming = false, animate, compact 
 		streaming,
 		...(animate === undefined ? {} : { animate }),
 		compact,
+		singleDollarMath,
 		className,
 	};
 	const resetKey = [

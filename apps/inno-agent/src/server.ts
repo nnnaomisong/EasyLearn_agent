@@ -63,6 +63,7 @@ import { handleLearnerRoutes } from "./server/routes/learner.js";
 import { handleWikiRoutes } from "./server/routes/wiki.js";
 import { handlePresetsRoutes } from "./server/routes/presets.js";
 import { handlePracticeRoutes } from "./server/routes/practice.js";
+import { createCheatSheetRoutes } from "./server/routes/cheat-sheet.js";
 import { handleChatRoutes } from "./server/routes/chat.js";
 import { handleCommandsRoutes } from "./server/routes/commands.js";
 import { handleBtwRoutes } from "./server/routes/btw.js";
@@ -1329,6 +1330,7 @@ const { dispatch: dispatchRoutes } = createRouteDispatcher({
 	}),
 
 	// --- Chat API (extracted to server/routes/chat.ts) ---
+	"cheat-sheet": createCheatSheetRoutes(paths, () => config),
 	chat: (req, res, method, url) => handleChatRoutes(req, res, method, url, {
 		workspaceRegistry, dataDir, paths,
 		sessionFileFromId, releaseQueueFromQuestionBlockedTurn,

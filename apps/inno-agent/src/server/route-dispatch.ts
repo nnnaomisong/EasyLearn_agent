@@ -4,7 +4,7 @@ type RouteHandler = (req: IncomingMessage, res: ServerResponse, method: string, 
 
 export type RouteHandlers = Record<
 	| "checkins" | "jobs" | "channels" | "skills" | "sessions" | "search" | "wiki" | "learner"
-	| "workspaces" | "presets" | "practice" | "settings" | "commands" | "btw" | "chat",
+	| "workspaces" | "presets" | "practice" | "settings" | "commands" | "btw" | "chat" | "cheat-sheet",
 	RouteHandler
 >;
 
@@ -36,6 +36,7 @@ export function createRouteDispatcher(handlers: RouteHandlers) {
 		{ prefix: "/api/commands", handler: handlers.commands },
 		{ prefix: "/api/btw", handler: handlers.btw },
 		{ prefix: "/api/chat", handler: handlers.chat },
+		{ prefix: "/api/cheat-sheet", handler: handlers["cheat-sheet"] },
 	];
 	const byPrefix = new Map<string, RouteHandler[]>();
 	for (const { prefix, handler } of registry) {

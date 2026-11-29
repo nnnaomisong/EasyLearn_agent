@@ -1,7 +1,8 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { CheatSheetError } from "./model.js";
 import { CheatSheetWorkflow, defaultSettings } from "./workflow.js";
 
 vi.mock("node:worker_threads", async () => {
@@ -47,7 +48,7 @@ afterEach(async () => {
 	await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-async function setup(print = vi.fn(async () => pdf()), course?: string) {
+async function setup(print = vi.fn(async () => pdf()), course?: string, web = false) {
 	const root = await mkdtemp(resolve(tmpdir(), "cheat-workflow-test-"));
 	dirs.push(root);
 	await writeFile(resolve(root, "AVL.pdf"), pdf());
@@ -69,14 +70,172 @@ async function setup(print = vi.fn(async () => pdf()), course?: string) {
 		wiki: [{ topics: ["AVL 旋转"], id: "W1", where: "Wiki AVL", sourceIds: ["ref1"], text: "LR 先左旋再右旋" }],
 	}));
 	const deps = { generate, print, evidence };
-	const workflow = new CheatSheetWorkflow(root, root, deps);
+	const workflow = new CheatSheetWorkflow(root, root, deps, web);
 	await workflow.initialize();
-	await workflow.dispatch({ action: "read", scope: "旋转", course, settings: defaultSettings,
+	await workflow.dispatch({ action: "read", name: web ? "复习" : undefined, scope: "旋转", course, settings: defaultSettings,
 		selections: [{ path: "AVL.pdf", exam: false, kind: "workspace" }] });
 	return { workflow, root, deps };
 }
 
 describe("Cheat Sheet workflow", () => {
+	it("reads and generates from all thirty Web sources and rejects a thirty-first", async () => {
+		const { workflow, deps } = await setup(undefined, undefined, true);
+		const selections = Array.from({ length: 30 }, () => ({ path: "AVL.pdf", exam: false, kind: "workspace" }));
+		const request = { action: "read", name: "复习", scope: "旋转", settings: defaultSettings };
+		await expect(workflow.dispatch({ ...request, selections: [...selections, selections[0]] })).rejects.toThrow("一次最多选择 30 份资料");
+		await workflow.dispatch({ ...request, selections });
+		expect(workflow.view().sourceCount).toBe(30);
+		await workflow.dispatch({ action: "generate" });
+		expect(deps.generate.mock.calls[0][0]).toContain('"id":"S30:P1"');
+	});
+
+	it.each([
+		{ web: true, parts: 238, accepted: true },
+		{ web: true, parts: 360, accepted: true },
+		{ web: true, parts: 361, accepted: false },
+		{ web: false, parts: 181, accepted: false },
+	])("handles $parts source parts with web=$web", async ({ web, parts, accepted }) => {
+		const { root, deps } = await setup(undefined, undefined, web);
+		const { readJsonAsync, writeJson } = await import("../storage/file-store.js");
+		const path = resolve(root, "current.json");
+		const saved = await readJsonAsync<Record<string, unknown>>(path, {});
+		const sources = Array.from({ length: parts }, (_, index) => ({
+			id: `S1:P${index + 1}`, where: `AVL.pdf 原件第 ${index + 1} 页`, text: "AVL 旋转。".repeat(60),
+		}));
+		writeJson(path, { ...saved, sources });
+		const generate = vi.fn(async (prompt: string) => {
+			if (!prompt.startsWith("从下面的课件原文摘录")) return deps.generate(prompt);
+			const batch: Array<{ id: string; part: number }> = JSON.parse(prompt.split("\n").at(-1)!);
+			expect(batch.length).toBeLessThanOrEqual(6);
+			return { items: batch.map(({ id, part }) => ({ id, part, text: "摘录" })) };
+		});
+		const workflow = new CheatSheetWorkflow(root, root, { ...deps, generate }, web);
+		await workflow.initialize();
+		if (!accepted) {
+			await expect(workflow.dispatch({ action: "generate" })).rejects.toThrow("本次资料超过可读取上限");
+			expect(generate).not.toHaveBeenCalled();
+			return;
+		}
+		await workflow.dispatch({ action: "generate" });
+		expect(workflow.view().draft).toBeDefined();
+		const prompt = deps.generate.mock.lastCall![0];
+		expect(JSON.parse(prompt.split("\n").at(-1)!).sources).toEqual(
+			sources.map(({ id, where }) => ({ id, where, text: "摘录" })),
+		);
+	});
+
+	it("reports the excerpt batch if its model request times out", async () => {
+		const { root, deps } = await setup(undefined, undefined, true);
+		const { readJsonAsync, writeJson } = await import("../storage/file-store.js");
+		const path = resolve(root, "current.json");
+		const saved = await readJsonAsync<Record<string, unknown>>(path, {});
+		const sources = Array.from({ length: 7 }, (_, index) => ({
+			id: `S1:P${index + 1}`, where: `AVL.pdf 原件第 ${index + 1} 页`, text: "转".repeat(4_100),
+		}));
+		writeJson(path, { ...saved, sources });
+		const generate = vi.fn()
+			.mockResolvedValueOnce({ items: sources.slice(0, 6).map(({ id }) => ({ id, part: 0, text: "摘录" })) })
+			.mockRejectedValueOnce(new CheatSheetError("模型请求超时，自动重试后仍未完成", "MODEL_TIMEOUT", 504));
+		const workflow = new CheatSheetWorkflow(root, root, { ...deps, generate }, true);
+		await workflow.initialize();
+		await expect(workflow.dispatch({ action: "generate" })).rejects.toMatchObject({ code: "MODEL_TIMEOUT", status: 504 });
+		expect(workflow.view().error?.message).toContain("摘录第 2/2 批资料时");
+		expect(generate).toHaveBeenCalledTimes(2);
+	});
+
+	it("saves an uncertain conflict alongside the draft and prints its marked candidates without a decision", async () => {
+		const { root, deps } = await setup(undefined, undefined, true);
+		await writeFile(resolve(root, "first.pdf"), pdf());
+		await writeFile(resolve(root, "second.pdf"), pdf(595, 842, 2));
+		const generate = vi.fn(async (_prompt: string, _stream?: (text: string) => void): Promise<unknown> => ({}));
+		const workflow = new CheatSheetWorkflow(root, root, { ...deps, generate }, true);
+		await workflow.initialize();
+		await workflow.dispatch({ action: "read", name: "复习", scope: "旋转", settings: defaultSettings,
+			selections: ["first.pdf", "second.pdf"].map(path => ({ path, kind: "workspace", exam: false })) });
+		const conflict = { title: "旋转方向", sources: ["S1:P1", "unknown"] };
+		const options = [
+			{ claim: "先左旋", condition: "当前例题", source: "S1:P1", quote: "先左旋" },
+			{ claim: "先右旋", condition: "当前例题", source: "S2:P1", quote: "先右旋" },
+		];
+		generate.mockImplementationOnce(async (_prompt, stream) => {
+			stream?.('{"topics":[{"title":"AVL","core":"平衡因子是左子树高度减右子树高度');
+			expect(workflow.view().generation).toEqual(expect.objectContaining({ phase: "draft", markdown: expect.stringContaining("## AVL") }));
+			expect(workflow.view().draft).toBeUndefined();
+			return { topics: [{ title: "AVL", core: "平衡因子是左子树高度减右子树高度。", detail: "", sources: ["S2:P1"], optional: false }],
+				conflicts: [{ ...conflict, options: [{ ...options[0], quote: "左旋是第一步" }, options[1]] }], excluded: [], clarification: "", changes: "" };
+		});
+		await workflow.dispatch({ action: "generate" });
+		const view = workflow.view();
+		expect(view.generation).toBeUndefined();
+		expect(view.blocked).toBe(false);
+		expect(view.draft?.conflicts[0].possible).toMatchObject({ locations: ["first.pdf 原件第 1 页", "second.pdf 原件第 1 页"] });
+		expect(view.draft?.conflicts[0].options).toBeUndefined();
+		const version = view.draft!.version;
+		const markdown = await workflow.savedMarkdown(version);
+		expect(markdown).toContain("## AVL");
+		expect(markdown).toContain("可能冲突 · 旋转方向");
+		expect(markdown).toContain("候选说法：先左旋");
+		expect(markdown).not.toContain("左旋是第一步");
+		await workflow.dispatch({ action: "layout", version, settings: defaultSettings, fontSize: 8 });
+		expect(deps.print).toHaveBeenCalledExactlyOnceWith(markdown, expect.anything(), 8);
+		const proof = workflow.view().preview!;
+		await workflow.dispatch({ action: "confirm", version: proof.version });
+		await expect(workflow.deliver(proof.version, true)).resolves.toEqual(pdf());
+		await expect(workflow.dispatch({ action: "chooseConflict", version, index: 0, option: 0 })).rejects.toThrow("请核对当前草稿上的课件口径");
+		await workflow.dispatch({ action: "chooseConflict", version, index: 0, option: "omit" });
+		const omitted = workflow.view().draft!.version;
+		expect(await workflow.savedMarkdown(omitted)).toContain("暂不纳入：旋转方向");
+		expect(await workflow.savedMarkdown(omitted)).not.toContain("候选说法：先左旋");
+		const restored = new CheatSheetWorkflow(root, root, { ...deps, generate }, true);
+		await restored.initialize();
+		expect(restored.view().draft?.version).toBe(omitted);
+		await restored.dispatch({ action: "chooseConflict", version: omitted, index: 0, option: "reopen" });
+		expect(await restored.savedMarkdown(restored.view().draft!.version)).toContain("可能冲突 · 旋转方向");
+		expect(generate).toHaveBeenCalledTimes(1);
+	});
+
+	it("generates from readable pages without confirmation and includes range uncertainty in the PDF", async () => {
+		const { workflow, root, deps } = await setup(undefined, undefined, true);
+		await writeFile(resolve(root, "AVL.pdf"), pdf(595, 842, 2));
+		await workflow.dispatch({ action: "read", name: "复习", scope: "不确定范围", settings: defaultSettings,
+			selections: [{ path: "AVL.pdf", kind: "workspace", exam: false }] });
+		expect(workflow.view().gaps).toHaveLength(1);
+		deps.generate.mockResolvedValueOnce({ topics: [], excluded: [], conflicts: [], clarification: "是否包含 AVL 旋转？", changes: "" });
+		await workflow.dispatch({ action: "generate" });
+		const view = workflow.view();
+		expect(view.blocked).toBe(false);
+		const version = view.draft!.version;
+		const markdown = await workflow.savedMarkdown(version);
+		expect(markdown).toContain("AVL 旋转");
+		expect(markdown).toContain("读取缺口：AVL.pdf 原件第 2 页无可读文本");
+		expect(markdown).toContain("考试范围待确认：是否包含 AVL 旋转？");
+		await workflow.dispatch({ action: "layout", version, settings: defaultSettings, fontSize: 8 });
+		expect(deps.print).toHaveBeenCalledExactlyOnceWith(markdown, expect.anything(), 8);
+	});
+
+	it("prints the saved Web Markdown at the selected size, isolates failed edits and rejects a stale export", async () => {
+		const { workflow, root, deps } = await setup(undefined, undefined, true);
+		await workflow.dispatch({ action: "generate" });
+		const initial = workflow.view().draft!.version;
+		const saved = await readFile(resolve(root, `${initial}.md`), "utf8");
+		expect(saved).toMatch(/^# 复习/);
+		await workflow.dispatch({ action: "layout", version: initial, settings: { ...defaultSettings, columns: 2 }, fontSize: 8.5 });
+		expect(deps.print).toHaveBeenCalledExactlyOnceWith(saved, expect.objectContaining({ columns: 2 }), 8.5);
+		expect(deps.generate).toHaveBeenCalledTimes(1);
+		const proof = workflow.view().preview!.version;
+		await workflow.dispatch({ action: "confirm", version: proof });
+		await expect(workflow.deliver(proof, true)).resolves.toEqual(pdf());
+
+		deps.generate.mockRejectedValueOnce(new Error("bad model"));
+		await expect(workflow.dispatch({ action: "revise", version: initial, instruction: "补充" })).rejects.toThrow();
+		expect(workflow.view().draft!.version).toBe(initial);
+		expect(await workflow.savedMarkdown(initial)).toBe(saved);
+		await workflow.dispatch({ action: "revise", version: initial, instruction: "压缩" });
+		expect(workflow.view().draft!.version).not.toBe(initial);
+		expect(deps.print).toHaveBeenCalledTimes(1);
+		await expect(workflow.deliver(proof, true)).rejects.toThrow();
+	});
+
 	it("requires a reviewed draft and a valid current proof, and restores the exact confirmed bytes", async () => {
 		const { workflow, root, deps } = await setup();
 		await expect(workflow.dispatch({ action: "layout", settings: defaultSettings })).rejects.toThrow();

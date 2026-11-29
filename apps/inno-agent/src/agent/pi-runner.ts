@@ -24,7 +24,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createInnoExtension, expandInnoSlashCommand, INNO_WEB_SAFE_COMMAND_NAMES, type ConfigHolder, type InnoExtensionDeps } from "./inno-extension.js";
 import { createMcpStatusExtension, loadMcpAdapterExtension } from "./mcp-extension.js";
 import { loadSmartCompactExtension, isSmartCompactLoaded } from "./smart-compact-extension.js";
-import { manualThinkingLevelMap } from "./thinking-settings.js";
+import { modelConfigToProviderModel } from "./provider-model.js";
 import { createObservabilityExtension, createPromptObserver, obsLogger } from "./observability-extension.js";
 import type { InnoConfig } from "../config.js";
 import { isCodemodeEnabled, isSmartCompactEnabled } from "../config.js";
@@ -462,21 +462,6 @@ export async function initSession(
 	return runtime.session;
 }
 
-function modelConfigToProviderModel(model: InnoConfig["providers"][string]["models"][number]) {
-	return {
-		id: model.id,
-		name: model.name,
-		reasoning: model.reasoning,
-		thinkingLevelMap: manualThinkingLevelMap(model.thinkingLevel),
-		input: model.input,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: model.contextWindow,
-		maxTokens: model.maxTokens,
-		compat: {
-			supportsDeveloperRole: false,
-		},
-	};
-}
 
 /**
  * Re-register configured providers for the active runtime after config changes.

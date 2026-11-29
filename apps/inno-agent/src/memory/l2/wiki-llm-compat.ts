@@ -14,6 +14,13 @@ type AnthropicPayload = {
  * marks the system prompt and sends a single text user message.
  */
 export function normalizeWikiLlmPayload(payload: unknown, model: Model<any>): unknown {
+	// Codex subscription responses reject temperature (observed during
+	// l2_archive summarization). Normalize the wire payload for every Wiki
+	// stage here, including generation/merge, while preserving other APIs.
+	if (model.api === "openai-codex-responses" && payload && typeof payload === "object") {
+		const { temperature: _temperature, ...body } = payload as Record<string, unknown>;
+		return body;
+	}
 	if (model.api !== "anthropic-messages" || !payload || typeof payload !== "object") return payload;
 	const body = payload as AnthropicPayload;
 	if (!Array.isArray(body.messages) || body.messages.length === 0) return payload;

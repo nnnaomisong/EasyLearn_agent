@@ -51,6 +51,7 @@ import {
 	ChevronDown,
 	SquarePen,
 	BookOpen,
+	FileText,
 	Puzzle,
 	UserRound,
 	CalendarClock,
@@ -787,9 +788,9 @@ function SidebarUserMenu({ compact = false }: { compact?: boolean }) {
 					className={`inno-sidebar-user-trigger${compact ? " inno-sidebar-user-trigger--compact" : ""}${open ? " is-open" : ""}`}
 					aria-label={compact ? t("nav.settings") : undefined}
 				>
-					<span className="flex h-7 w-7 shrink-0 select-none items-center justify-center rounded-full border border-[var(--inno-border)] bg-[var(--inno-surface)] text-[10px] font-semibold text-[var(--inno-text)]">IA</span>
+					<span className="flex h-7 w-7 shrink-0 select-none items-center justify-center rounded-full border border-[var(--inno-border)] bg-[var(--inno-surface)] text-[10px] font-semibold text-[var(--inno-text)]">EL</span>
 					{!compact ? <>
-						<span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--inno-text)]">Inno Agent</span>
+						<span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--inno-text)]">EasyLearn</span>
 						<SettingsIcon size={14} className="shrink-0 text-[var(--inno-text-subtle)]" />
 					</> : null}
 				</Button>
@@ -1742,12 +1743,12 @@ export function SessionSidebar({ collapsed, isDesktopWindow, onOpenSearch, onPre
 					<div className="flex items-center gap-2 min-w-0">
 						{!isDesktopWindow ? (
 							<div className="flex h-7 w-7 shrink-0 select-none items-center justify-center rounded-lg border border-[var(--inno-border)] bg-[var(--inno-surface)] text-[10px] font-semibold text-[var(--inno-text)] shadow-sm">
-								IA
+								EL
 							</div>
 						) : null}
 						<div className="min-w-0">
 							<h1 className="truncate text-base font-semibold tracking-tight text-[var(--inno-text)]">
-								Inno Agent
+								EasyLearn
 							</h1>
 						</div>
 					</div>
@@ -1796,6 +1797,7 @@ export function SessionSidebar({ collapsed, isDesktopWindow, onOpenSearch, onPre
 				{!isDesktopWindow ? <>
 					<div className="px-3.5 pb-1 pt-3 text-[11px] text-[var(--inno-text-subtle)]">{t("nav.workbench")}</div>
 					<NavItem icon={<BookOpen size={16} />} label={t("nav.notebook")} active={page === "notebook"} onClick={() => navigateTo("notebook")} />
+					<NavItem icon={<FileText size={16} />} label={t("nav.cheatSheet", "Cheat Sheet")} active={page === "cheat-sheet"} onClick={() => navigateTo("cheat-sheet")} />
 					<NavItem icon={<Puzzle size={16} />} label={t("nav.skills")} active={page === "skills"} onClick={() => navigateTo("skills")} />
 					<NavItem icon={<UserRound size={16} />} label={t("nav.learner")} active={page === "learner"} onClick={() => navigateTo("learner")} />
 					<NavItem icon={<CalendarClock size={16} />} label={t("nav.jobs")} active={page === "jobs"} onClick={() => navigateTo("jobs")} />
@@ -1961,6 +1963,7 @@ export function SessionSidebar({ collapsed, isDesktopWindow, onOpenSearch, onPre
 					</div>
 					{([
 						["notebook", t("nav.notebook"), <BookOpen size={17} />],
+						["cheat-sheet", t("nav.cheatSheet", "Cheat Sheet"), <FileText size={17} />],
 						["skills", t("nav.skills"), <Puzzle size={17} />],
 						["learner", t("nav.learner"), <UserRound size={17} />],
 						["jobs", t("nav.jobs"), <CalendarClock size={17} />],

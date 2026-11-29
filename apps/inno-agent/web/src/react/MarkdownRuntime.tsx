@@ -26,6 +26,7 @@ export interface MarkdownRuntimeProps {
 	 *  swapping to the settled bubble does not relayout the content. */
 	animate?: boolean;
 	compact?: boolean;
+	singleDollarMath?: boolean;
 	className?: string;
 	mermaidPlugin?: PluginConfig["mermaid"];
 }
@@ -160,10 +161,11 @@ const MERMAID_OPTIONS = {
 } as const;
 const MAX_ANIMATED_CONTENT_LENGTH = 64 * 1024;
 
-export function MarkdownRuntime({ content, streaming = false, animate, compact = false, className, mermaidPlugin }: MarkdownRuntimeProps) {
+export function MarkdownRuntime({ content, streaming = false, animate, compact = false, className, mermaidPlugin, singleDollarMath }: MarkdownRuntimeProps) {
 	const { t } = useTranslation();
 	const renderId = useId().replace(/[^a-zA-Z0-9_-]/g, "") || "md";
-	const mathSingleDollar = useStoreSnapshot(settingsStore, () => settingsStore.settings?.ui?.mathSingleDollar === true);
+	const configuredSingleDollar = useStoreSnapshot(settingsStore, () => settingsStore.settings?.ui?.mathSingleDollar === true);
+	const mathSingleDollar = singleDollarMath ?? configuredSingleDollar;
 	const math = useMemo(() => createMathPlugin({
 		singleDollarTextMath: mathSingleDollar,
 		errorColor: "var(--inno-danger)",

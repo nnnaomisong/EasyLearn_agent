@@ -51,4 +51,14 @@ describe("Cheat Sheet print", () => {
 		("rejects an unprintable formula in %s", (content) => {
 			expect(() => printHtml(content, defaultSettings, 11)).toThrow("公式无法排版");
 		});
+
+	it("marks malformed Web formulas as literal text while keeping the rest printable", () => {
+		const html = printHtml(["正常公式 $x^2$。", String.raw`$$\badcommand{1}$$`, "未闭合 $x<2", "后续正文"].join("\n\n"),
+			defaultSettings, 11, { annotateInvalidMath: true });
+		expect(html).toContain("<msup>");
+		expect(html.match(/公式待核对/g)).toHaveLength(2);
+		expect(html).toContain(String.raw`$$\badcommand{1}$$`);
+		expect(html).toContain("$x&lt;2");
+		expect(html).toContain("后续正文");
+	});
 });

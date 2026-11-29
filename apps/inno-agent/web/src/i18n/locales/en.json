@@ -177,8 +177,8 @@
 	},
 	"desktop": {
 		"closeDialog": {
-			"title": "Close Inno Agent",
-			"message": "How would you like to close Inno Agent?",
+			"title": "Close EasyLearn",
+			"message": "How would you like to close EasyLearn?",
 			"detail": "Choose “Close window” to keep the app running in the background, or “Quit app” to stop the background service. Check “Remember my choice” to use it next time. You can change it later in Settings > General.",
 			"buttons": {
 				"hide": "Close window",
@@ -202,6 +202,7 @@
 		"newChat": "New chat",
 		"workbench": "Workbench",
 		"notebook": "Notebook",
+		"cheatSheet": "Cheat Sheet",
 		"skills": "Skill Store",
 		"learner": "Learner Profile",
 		"jobs": "Jobs",
