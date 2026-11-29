@@ -39,6 +39,12 @@ describe("Cheat Sheet memory inputs", () => {
 				.toEqual({ learning: [], wiki: [] });
 			expect(await collectCheatEvidence(data, { course: "其他课程", topics: ["AVL 左右双旋"], l1: true, l2: true }))
 				.toEqual({ learning: [], wiki: [] });
+			// 同课程同名会命中两个概念。保留可核实的 Wiki，但跳过无法确定归属的自评。
+			profile.knowledge_states.push({ ...profile.knowledge_states[0], concept_id: "avl-lr-ambiguous" });
+			writeJson(resolve(learner, "profile.json"), profile);
+			const ambiguous = await collectCheatEvidence(data, { course: "数据结构", topics: ["1.3 AVL 左右双旋——LR"], l1: true, l2: true });
+			expect(ambiguous.learning).toEqual([]);
+			expect(ambiguous.wiki).toEqual(on.wiki);
 		} finally {
 			await rm(data, { recursive: true, force: true });
 		}

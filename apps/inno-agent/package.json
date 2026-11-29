@@ -31,6 +31,8 @@
 		"graphology": "^0.26.0",
 		"graphology-communities-louvain": "^2.0.2",
 		"jiti": "^2.7.0",
+		"katex": "^0.16.47",
+		"marked": "^15.0.12",
 		"node-pty": "^1.0.0",
 		"pi-mcp-adapter": "^5.1.0",
 		"pi-sandbox": "0.4.3",

@@ -10,8 +10,6 @@ import { reconcileInputs, reconcileOmissions } from "./reconcile-record.js";
 type Settings = { paper: string; landscape: boolean; sheets: number; duplex: boolean; columns: number; font: string };
 type FileRef = { path: string; name: string; exam: boolean; kind: "workspace" | "upload" };
 type State = {
-	examIssue?: string;
-	examReview?: { evidence: Array<{ field: string; where: string; quote: string }>; issue?: string; reviewSources?: Array<{ where: string; text: string }> };
 	inputs: { course?: string; scope: string; selections: FileRef[]; settings: Settings };
 	revision: number; gapsAccepted: boolean; busy?: string; error?: { message: string }; gaps: string[]; sourceCount: number; current: boolean;
 	reviewed?: string; confirmed?: string; printOmissions: number[];
@@ -126,7 +124,7 @@ function Sheet() {
 	const printingDirty = layoutDirty || JSON.stringify(omissions) !== JSON.stringify(state.printOmissions);
 	const inputDirty = inputs.course !== state.inputs.course || inputs.scope !== state.inputs.scope
 		|| JSON.stringify(inputs.selections) !== JSON.stringify(state.inputs.selections);
-	const canLayout = !busy && !!draft && !draft.clarification && draft.conflicts.every(({ selected }) => selected !== undefined) && !state.examReview?.issue && !inputDirty;
+	const canLayout = !busy && !!draft && !draft.clarification && draft.conflicts.every(({ selected }) => selected !== undefined) && !inputDirty;
 	const pdf = preview && `${base}/pdf?version=${preview.version}`;
 	const confirmed = preview && state.current && !printingDirty && !inputDirty && state.confirmed === preview.version;
 
@@ -137,30 +135,6 @@ function Sheet() {
 		</p>}
 		<div className="sheet-columns">
 			<div className="sheet-stack">
-				<section className="sheet-panel">
-					<h2>课件与考试要求</h2>
-					<fieldset disabled={busy}>
-						<label>上传课件<Input type="file" accept=".pdf,.pptx,.docx" multiple onChange={(e) => upload(e.target.files, false)} /></label>
-						{files.length > 0 && <div className="sheet-row">
-							<Choice label="工作区文件" value={picked} change={setPicked}>{files.map((f) => <SelectOption key={f} value={f} label={f} />)}</Choice>
-							<Button disabled={!picked || inputs.selections.some((f) => f.kind === "workspace" && f.path === picked)}
-								onClick={() => include({ path: picked, name: picked, kind: "workspace", exam: false })}>加入课件</Button>
-						</div>}
-						<label>考试要求附件<Input type="file" accept=".pdf,.pptx,.docx" onChange={(e) => upload(e.target.files, true)} /></label>
-						{inputs.selections.map((f, i) => <div className="sheet-row" key={f.kind + f.path}>
-							<span>{f.name}{f.exam ? "（考试要求）" : ""}</span>
-							<Button aria-label={`移除 ${f.name}`} onClick={() => setInputs({ ...inputs, selections: inputs.selections.filter((_, index) => index !== i) })}>移除</Button>
-						</div>)}
-						<label>课程（用于匹配学情与 Wiki）<Input value={inputs.course ?? ""} onChange={(e) => setInputs({ ...inputs, course: e.target.value })} /></label>
-						<label>考试范围与限制<Textarea rows={3} value={inputs.scope} onChange={(e) => setInputs({ ...inputs, scope: e.target.value })} /></label>
-						<Button disabled={busy || !inputs.selections.some((f) => !f.exam)} onClick={() => void act("read", inputs)}>读取课件</Button>
-					</fieldset>
-					{state.sourceCount > 0 && <p>可读资料位置 {state.sourceCount} 处</p>}
-					{state.gaps.length > 0 && <><ul>{state.gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul>
-						<label><Checkbox checked={acceptGaps} onChange={(e) => setAcceptGaps(e.target.checked)} /> 使用已读资料继续</label></>}
-					{!draft && <Button disabled={busy || inputDirty || !state.sourceCount || (!!state.gaps.length && !acceptGaps)}
-						onClick={() => void act("generate", { acceptGaps })}>生成 Markdown</Button>}
-				</section>
 				<section className="sheet-panel">
 					<h2>打印设置</h2>
 					<fieldset disabled={busy}>
@@ -183,16 +157,34 @@ function Sheet() {
 						<p>0 栏为自动选择。最多 {inputs.settings.sheets * (inputs.settings.duplex ? 2 : 1)} 页。</p>
 					</fieldset>
 				</section>
+				<section className="sheet-panel">
+					<h2>课件与考试要求</h2>
+					<fieldset disabled={busy}>
+						<label>上传课件<Input type="file" accept=".pdf,.pptx,.docx" multiple onChange={(e) => upload(e.target.files, false)} /></label>
+						{files.length > 0 && <div className="sheet-row">
+							<Choice label="工作区文件" value={picked} change={setPicked}>{files.map((f) => <SelectOption key={f} value={f} label={f} />)}</Choice>
+							<Button disabled={!picked || inputs.selections.some((f) => f.kind === "workspace" && f.path === picked)}
+								onClick={() => include({ path: picked, name: picked, kind: "workspace", exam: false })}>加入课件</Button>
+						</div>}
+						<label>考试要求附件<Input type="file" accept=".pdf,.pptx,.docx" onChange={(e) => upload(e.target.files, true)} /></label>
+						{inputs.selections.map((f, i) => <div className="sheet-row" key={f.kind + f.path}>
+							<span>{f.name}{f.exam ? "（考试要求）" : ""}</span>
+							<Button aria-label={`移除 ${f.name}`} onClick={() => setInputs({ ...inputs, selections: inputs.selections.filter((_, index) => index !== i) })}>移除</Button>
+						</div>)}
+						<label>课程（用于匹配学情与 Wiki）<Input value={inputs.course ?? ""} onChange={(e) => setInputs({ ...inputs, course: e.target.value })} /></label>
+						<label>考试范围<Textarea rows={3} value={inputs.scope} onChange={(e) => setInputs({ ...inputs, scope: e.target.value })} /></label>
+						<Button disabled={busy || !inputs.selections.some((f) => !f.exam)} onClick={() => void act("read", inputs)}>读取课件</Button>
+					</fieldset>
+					{state.sourceCount > 0 && <p>可读资料位置 {state.sourceCount} 处</p>}
+					{state.gaps.length > 0 && <><ul>{state.gaps.map((gap) => <li key={gap}>{gap}</li>)}</ul>
+						<label><Checkbox checked={acceptGaps} onChange={(e) => setAcceptGaps(e.target.checked)} /> 使用已读资料继续</label></>}
+					{!draft && <Button disabled={busy || inputDirty || !state.sourceCount || (!!state.gaps.length && !acceptGaps)}
+						onClick={() => void act("generate", { acceptGaps })}>生成 Markdown</Button>}
+				</section>
 			</div>
 			<div className="sheet-stack">
 				{draft && <section className="sheet-panel">
 					<h2>Markdown 草稿</h2>
-					{state.examIssue && <p role="status">{state.examIssue}</p>}
-					{state.examReview?.evidence.length ? <ul aria-label="考试打印依据">{state.examReview.evidence.map(({ field, where, quote }) =>
-						<li key={field}>{where} · {quote}</li>)}</ul> : null}
-					{state.examReview?.reviewSources?.map(({ where, text }, index) => <details key={index}>
-						<summary>{where}</summary><pre className="sheet-markdown">{text}</pre>
-					</details>)}
 					<pre tabIndex={0} className="sheet-markdown">{draft.markdown}</pre>
 					{draft.conflicts.map((conflict, index) => conflict.options && conflict.selected !== 2 && <fieldset key={index} disabled={busy || inputDirty}>
 						<legend>{conflict.title}的课件口径</legend>

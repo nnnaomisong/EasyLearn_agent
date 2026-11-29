@@ -30,4 +30,25 @@ describe("Cheat Sheet print", () => {
 		expect(html).not.toContain("https://example.org");
 		expect(html).not.toContain("<script>");
 	});
+
+	it("renders inline, display, and table formulas as printable MathML", () => {
+		const html = printHtml([
+			"中文 $x^2+y_1=1$，价格为 \\$5。",
+			String.raw`$$\frac{x_1}{\sqrt{y}}$$`,
+			"| 中文 | 公式 |\n|---|---|\n" + String.raw`| 面积 | \(\pi r^2\) |`,
+		].join("\n\n"), { ...defaultSettings, columns: 2 }, 11);
+		expect(html.match(/<math\b/g)).toHaveLength(3);
+		expect(html).toContain("<msup>");
+		expect(html).toContain("<msub>");
+		expect(html).toContain("<mfrac>");
+		expect(html).toContain("<msqrt>");
+		expect(html).toContain("价格为 $5");
+		expect(html).not.toContain(String.raw`\frac`);
+		expect(html).not.toContain("$x^2");
+	});
+
+	it.each(["未闭合 $x^2", String.raw`$$\frac{1}{}+\badcommand$$`, "$$ \n未闭合"])
+		("rejects an unprintable formula in %s", (content) => {
+			expect(() => printHtml(content, defaultSettings, 11)).toThrow("公式无法排版");
+		});
 });
