@@ -12,7 +12,11 @@ export type ExamReview = {
 
 const fields = ["paper", "landscape", "maxSheets", "singleSided"] as const;
 const printLanguage = /纸型|纸张|用纸|单面|双面|正反|(?:限|使用|用|可写在)\s*(?:正面|反面|背面)|横版|竖版|横向|纵向|打印|(?:\d+|[一二两三四五六七八九十]+)\s*张|(?:最多|限|不超过|不得超过|上限)\s*(?:为\s*)?(?:\d+|[一二两三四五六七八九十]+)\s*页|\b(?:[AB][0-9]+|letter|legal|paper|print(?:ing)?|sheets?|duplex|landscape|portrait|sided)\b|(?:at most|no more than|maximum)\s+.+\bpages?\b/i;
-const qualification = /仅在|只在|只有|除非|否则|如果|若|视情况|的情况下|(?:不得|禁止|不准)\s*[，,；;\n:]|\b(?:if|unless|except|only when|provided that|otherwise)\b/i;
+export const examQualification = /仅在|只在|仅限补考|仅补考|只有|除非|否则|如果|若|视情况|的情况下|(?:不得|禁止|不准)\s*[，,；;\n:]|\b(?:if|unless|except|only when|provided that|otherwise)\b/i;
+const restrictsRule = (text: string) => examQualification.test(text) || /禁止|不得|不准|严禁/.test(text);
+const noPrintLimits = /^(?:无(?:额外)?打印(?:限制|要求)|no printing restrictions)$/i;
+const printHeading = /^打印(?:要求|限制)\s*[:：]$/;
+const clauseText = (text: string) => text.replace(/^(?:[-*•]\s+|\d+[、)]\s*)/, "");
 
 function clauseRule(clause: string): ExamPrint | undefined {
 	const paper = /^(?:纸型\s*[:：]\s*|必须使用\s*|paper\s*:\s*)(a4|a3|letter)$/i.exec(clause)?.[1]?.toLowerCase();
@@ -36,21 +40,34 @@ export function reviewExam(output: unknown, candidates: Source[], incomplete: bo
 	const evidence: ExamReview["evidence"] = [];
 	const clauses: Array<{ source: Source; quote: string; rule: ExamPrint }> = [];
 	let uncertain = incomplete;
+	let noLimits = false;
 	for (const source of candidates) {
-		for (const sentence of source.text.split(/[。.!！？?]/)) {
-			// A comma, semicolon or extracted line break can separate a rule
-			// from its condition. Keep that context before matching fragments.
-			if (printLanguage.test(sentence) && qualification.test(sentence)) uncertain = true;
-			for (const fragment of sentence.split(/[，,；;\n]/)) {
-				const quote = fragment.trim();
-				if (!quote) continue;
-				const rule = clauseRule(quote);
+		// Keep neighbouring fragments in order, including across sentence breaks.
+		// A heading can govern a list and a following sentence can limit its last rule.
+		const fragments = source.text.split(/[。.!！？?]+/).flatMap((sentence) =>
+			sentence.split(/[，,；;\r\n]+/).map((part) => ({ sentence, quote: part.trim() })).filter(({ quote }) => quote));
+		const standaloneCondition = /^(?:仅在|只在|只有|仅限补考|仅补考|除非|否则|视情况|only when\b|unless\b|except\b|provided that\b|otherwise\b)/i;
+		let restrictedHeading = false;
+		for (const [index, { quote, sentence }] of fragments.entries()) {
+			const rule = clauseRule(clauseText(quote));
+			const next = fragments[index + 1]?.quote ?? "";
+			const noRestrictions = noPrintLimits.test(quote);
+			noLimits ||= noRestrictions;
+			const describesPrinting = !!rule || printLanguage.test(quote);
+			if (/[:：]$/.test(quote)) restrictedHeading = restrictsRule(quote);
+			if (describesPrinting) {
+				if (restrictedHeading || examQualification.test(sentence)
+					|| /^(?:禁止|不得|不准|严禁)$/.test(fragments[index - 1]?.quote ?? "")
+					|| standaloneCondition.test(next) || /^(?:如果|若|if\b).*(?:适用|生效|有效)/i.test(next)) {
+					uncertain = true;
+					continue;
+				}
 				if (rule) clauses.push({ source, quote, rule });
-				else if (!/^(?:无(?:额外)?打印(?:限制|要求)|no printing restrictions)$/i.test(quote)
-					&& printLanguage.test(quote)) uncertain = true;
-			}
+				else if (!noRestrictions && !(printHeading.test(quote) && (clauseRule(clauseText(next)) || noPrintLimits.test(next)))) uncertain = true;
+			} else if (!/[:：]$/.test(quote) && !restrictsRule(quote)) restrictedHeading = false;
 		}
 	}
+	if (noLimits && clauses.length) uncertain = true;
 	const proposed = raw?.examPrint;
 	if (proposed !== undefined && (!proposed || typeof proposed !== "object" || Array.isArray(proposed)
 		|| Object.keys(proposed).some((field) => !fields.includes(field as typeof fields[number])))) uncertain = true;
@@ -64,7 +81,7 @@ export function reviewExam(output: unknown, candidates: Source[], incomplete: bo
 		}
 		const cite = legacy ? first : matching.find(({ source, quote }) => Array.isArray(raw?.examEvidence)
 			&& raw.examEvidence.some((entry) => entry?.field === field && entry.source === source.id
-				&& typeof entry.quote === "string" && entry.quote.includes(quote) && source.text.includes(entry.quote)));
+				&& typeof entry.quote === "string" && entry.quote.includes(clauseText(quote)) && source.text.includes(entry.quote)));
 		if (!cite || value !== first.rule[field] || matching.some(({ rule }) => rule[field] !== first.rule[field])) {
 			uncertain = true;
 			continue;
