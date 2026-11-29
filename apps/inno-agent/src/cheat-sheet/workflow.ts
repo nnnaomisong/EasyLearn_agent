@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFile, stat, writeFile } from "node:fs/promises";
 import { basename, extname, resolve } from "node:path";
 import { Worker } from "node:worker_threads";
+import { isDeepStrictEqual } from "node:util";
 import { resolveContainedPathAsync } from "../utils/path-safety.js";
 import { readJsonAsync } from "../storage/file-store.js";
 import type { ParsedDocumentResult } from "../memory/l2/document-parser.js";
@@ -74,6 +75,23 @@ export function worker<T>(task: { path: string; action: "parse" | "save" | "offi
 	});
 }
 
+function verifiedExamClaim(option: ConflictOption, sources: Source[]) {
+	// Check the complete statement. A matching substring may be part of a
+	// prohibition or a qualifier that reverses the model's proposed claim.
+	const source = sources.find(({ id }) => id.startsWith("E") && id === option.source);
+	const quote = option.quote.trim().replace(/[。！？.!?]$/, "").trimEnd();
+	return source?.text.split(/[。！？.!?]/).some((sentence) => {
+		const statement = sentence.trim();
+		const asserted = /^(?:考试(?:中|时)?(?:明确)?(?:步骤为|规定(?:为)?|采用|使用|要求采用|要求使用)|(?:本次)?考试(?:口径|步骤)\s*[:：])\s*(.+)$/.exec(statement)?.[1];
+		return statement === quote && asserted === option.claim.trim()
+			&& !/不|禁|勿|无须|无需|除非|仅在|只在|如果|否则|若|[，,；;\n]/.test(asserted);
+	});
+}
+
+function unverifiedExamConflict(draft: Draft, sources: Source[]) {
+	return draft.conflicts.some(({ exam }) => exam && !verifiedExamClaim(exam, sources));
+}
+
 function parseConflict(conflict: Conflict, sources: Source[]): Conflict {
 	const validOption = (option: ConflictOption | undefined, kind: string) => option
 		&& typeof option.claim === "string" && !!option.claim.trim()
@@ -85,8 +103,8 @@ function parseConflict(conflict: Conflict, sources: Source[]): Conflict {
 		|| new Set(options.map(({ source, quote }) => JSON.stringify([source, quote]))).size !== 2) {
 		throw new CheatSheetError("课件冲突须提供两方原文出处和适用条件", "DRAFT_INVALID");
 	}
-	if (exam && (!validOption(exam, "E") || !exam.quote.includes(exam.claim))) {
-		throw new CheatSheetError("考试指定口径须引用含该说法的考试原文", "DRAFT_INVALID");
+	if (exam && (!validOption(exam, "E") || !verifiedExamClaim(exam, sources))) {
+		throw new CheatSheetError("无法核验考试指定口径，请核对完整原文及适用条件", "DRAFT_INVALID");
 	}
 	return { title, reason, sources: ids, options, exam, selected: exam ? 2 : undefined };
 }
@@ -210,9 +228,12 @@ export class CheatSheetWorkflow {
 				? { examPrint: saved.limits, examEvidence: saved.evidence, examIssue: saved.issue }
 				: { examPrint: old, examIssue: old ? draft.clarification : undefined },
 			inputs, sources, this.state.gaps, !saved);
+			if (unverifiedExamConflict(draft, sources)) {
+				this.state.draft = { ...draft, clarification: "无法核验已保存的考试指定口径，请核对后重新读取课件" };
+			}
 		}
 		this.state.inputs = cleanLegacy(inputs);
-		if (draft) this.state.draft = migrateDraft(draft);
+		if (this.state.draft) this.state.draft = migrateDraft(this.state.draft);
 		this.state.draftHistory = this.state.draftHistory?.map((entry) => ({
 			...entry, inputs: cleanLegacy(entry.inputs), draft: migrateDraft(entry.draft),
 		}));
@@ -356,6 +377,7 @@ export class CheatSheetWorkflow {
 		const { inputs, sources: allSources, draft, reviewed } = this.state;
 		const sources = allSources.filter((source) => !source.id.startsWith("W"));
 		if (!sources.some((s) => s.id.startsWith("S"))) return invalid("当前没有可读课件");
+		if (draft && unverifiedExamConflict(draft, sources)) return invalid("无法核验已保存的考试指定口径，请核对后重新读取课件");
 		await this.save({ ...this.state, busy: "model", gapsAccepted, error: undefined, confirmed: undefined });
 		try {
 			const sourceText = await this.prepareSources(sources);
@@ -371,7 +393,7 @@ export class CheatSheetWorkflow {
 					? "沿用已保存的考试打印规则。普通改稿不得重新解释打印限制。"
 					: '提取考试打印限制。明确的字段填 examPrint（paper: A4/A3/Letter、landscape: 布尔值、maxSheets: 正整数、singleSided: 布尔值）。每个字段在 examEvidence 中给出 {field, source, quote}，source 为考试附件 ID 或 scope，quote 为逐字原文。歧义或矛盾填 examIssue。明确没有打印要求时返回 examPrint: {}。',
 				"只有内容范围歧义填 clarification。打印要求互相矛盾时填 examIssue；打印设置与清楚的考试要求不符时仍返回限制与出处。",
-				"同一前提下实质冲突才填 conflicts，options 必须有两项，每项填 claim、condition、source（课件 ID）和逐字 quote。标题与冲突子主题相同，省略该主题的 topics 项，继续生成其他主题。前提不同则在正文说明条件。若考试附件明确指定口径，填写 exam（同样四个字段，source 为考试附件 ID，claim 是 quote 内的原文）。沿用草稿已保存的冲突决定，不要用其他标题重新引入该冲突。",
+				"同一前提下实质冲突才填 conflicts，options 必须有两项，每项填 claim、condition、source（课件 ID）和逐字 quote。标题与冲突子主题相同，省略该主题的 topics 项，继续生成其他主题。前提不同则在正文说明条件。若考试附件明确指定口径，填写 exam（同样四个字段，source 为考试附件 ID，quote 是完整原句，claim 是句中明确采用的做法）。改稿时原样保留引用冲突来源页的已有主题，只改其他来源支持的主题。不要新增引用该页的主题或冲突。",
 				"可补传的 OCR、公式、例题缺口填非阻塞 readingNotes（字符串数组）或正文，不得混入 clarification。学生确认按已读资料继续时，即使发现新的抽取缺口，也可先生成并保留说明。",
 				'只返回 JSON。topics、excluded、conflicts 均为数组，无条目用空数组。excluded 每项及 conflicts 的基础字段为 {title: 字符串, reason: 字符串, sources: 资料 ID 字符串数组}。结构为 {"topics":[{"title":"","core":"","detail":"","sources":["S1:P1"],"optional":false}],"excluded":[],"conflicts":[],"clarification":"","changes":""}。',
 				JSON.stringify({ scope: inputs.scope, settings: inputs.settings, sources: sourceText, examPrint: this.state.examReview?.limits, draft, instruction, gapsAccepted, gaps: this.state.gaps }),
@@ -382,7 +404,20 @@ export class CheatSheetWorkflow {
 			if (draft?.conflicts.length) {
 				const structured = draft.conflicts.filter((conflict) => conflict.options);
 				const retained = new Set(structured.map(({ title }) => title.trim()));
-				next.conflicts = [...structured, ...next.conflicts.filter(({ title }) => !retained.has(title.trim()))];
+				const newConflicts = next.conflicts.filter(({ title }) => !retained.has(title.trim()));
+				// Source pages are the strongest stable identity available here.
+				// A renamed or paraphrased topic can otherwise bypass the title check.
+				const protectedSources = new Set(structured.flatMap(({ sources, options }) =>
+					[...sources, ...options!.map(({ source }) => source)]));
+				const touchesConflict = (entry: Finding | Topic) => retained.has(entry.title.trim())
+					|| entry.sources.some((source) => protectedSources.has(source));
+				if (next.topics.some((topic) => touchesConflict(topic)
+					&& !draft.topics.some((before) => isDeepStrictEqual(before, topic)))
+					|| newConflicts.some((conflict) => touchesConflict(conflict)
+						|| conflict.options?.some(({ source }) => protectedSources.has(source)))) {
+					return invalid("改稿涉及已记录冲突的来源，请保留相关主题原文，或重新读取资料核对口径");
+				}
+				next.conflicts = [...structured, ...newConflicts];
 			}
 			const examReview = this.state.examReview ?? checkExam(output, inputs, sources, this.state.gaps);
 			if (draft && next.layoutProposal && instruction && !next.clarification && !next.conflicts.length) {

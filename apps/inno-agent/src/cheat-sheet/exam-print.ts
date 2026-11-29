@@ -11,6 +11,8 @@ export type ExamReview = {
 };
 
 const fields = ["paper", "landscape", "maxSheets", "singleSided"] as const;
+const printLanguage = /纸型|纸张|用纸|单面|双面|正反|(?:限|使用|用|可写在)\s*(?:正面|反面|背面)|横版|竖版|横向|纵向|打印|(?:\d+|[一二两三四五六七八九十]+)\s*张|(?:最多|限|不超过|不得超过|上限)\s*(?:为\s*)?(?:\d+|[一二两三四五六七八九十]+)\s*页|\b(?:[AB][0-9]+|letter|legal|paper|print(?:ing)?|sheets?|duplex|landscape|portrait|sided)\b|(?:at most|no more than|maximum)\s+.+\bpages?\b/i;
+const qualification = /仅在|只在|只有|除非|否则|如果|若|视情况|的情况下|(?:不得|禁止|不准)\s*[，,；;\n:]|\b(?:if|unless|except|only when|provided that|otherwise)\b/i;
 
 function clauseRule(clause: string): ExamPrint | undefined {
 	const paper = /^(?:纸型\s*[:：]\s*|必须使用\s*|paper\s*:\s*)(a4|a3|letter)$/i.exec(clause)?.[1]?.toLowerCase();
@@ -35,13 +37,18 @@ export function reviewExam(output: unknown, candidates: Source[], incomplete: bo
 	const clauses: Array<{ source: Source; quote: string; rule: ExamPrint }> = [];
 	let uncertain = incomplete;
 	for (const source of candidates) {
-		for (const fragment of source.text.split(/[，,；;。.!！\n]/)) {
-			const quote = fragment.trim();
-			if (!quote) continue;
-			const rule = clauseRule(quote);
-			if (rule) clauses.push({ source, quote, rule });
-			else if (!/^(?:无(?:额外)?打印(?:限制|要求)|no printing restrictions)$/i.test(quote)
-				&& /纸型|纸张|单面|双面|横版|竖版|横向|纵向|打印|\d+\s*张|\b(?:A[34]|letter|paper|print(?:ing)?|sheets?|duplex|landscape|portrait|sided)\b/i.test(quote)) uncertain = true;
+		for (const sentence of source.text.split(/[。.!！？?]/)) {
+			// A comma, semicolon or extracted line break can separate a rule
+			// from its condition. Keep that context before matching fragments.
+			if (printLanguage.test(sentence) && qualification.test(sentence)) uncertain = true;
+			for (const fragment of sentence.split(/[，,；;\n]/)) {
+				const quote = fragment.trim();
+				if (!quote) continue;
+				const rule = clauseRule(quote);
+				if (rule) clauses.push({ source, quote, rule });
+				else if (!/^(?:无(?:额外)?打印(?:限制|要求)|no printing restrictions)$/i.test(quote)
+					&& printLanguage.test(quote)) uncertain = true;
+			}
 		}
 	}
 	const proposed = raw?.examPrint;

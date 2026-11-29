@@ -14,6 +14,7 @@ vi.mock("node:worker_threads", async () => {
 				if (workerData.action === "save") writeJson(workerData.path, workerData.data);
 				this.emit("message", { ok: true, data: {
 					pages: [{ pageNumber: 1, text: workerData.path.endsWith("exam.pdf") ? "纸型：A4，必须单面，最多 1 张"
+						: workerData.path.endsWith("prohibition.pdf") ? "考试禁止先右旋"
 						: workerData.path.endsWith("authority.pdf") ? "考试中步骤为先右旋"
 							: workerData.path.endsWith("second.pdf") ? "先右旋"
 								: workerData.path.endsWith("first.pdf") ? "先左旋" : "AVL 旋转" }],
@@ -216,7 +217,7 @@ describe("Cheat Sheet workflow", () => {
 	it("allows an exam attachment that specifies topics without a printing requirement", async () => {
 		const { workflow, root } = await setup();
 		await writeFile(resolve(root, "scope.pdf"), pdf());
-		await workflow.dispatch({ action: "read", scope: "旋转", settings: defaultSettings, selections: [
+		await workflow.dispatch({ action: "read", scope: "复习课件第 1 页的旋转", settings: defaultSettings, selections: [
 			{ path: "AVL.pdf", exam: false, kind: "workspace" }, { path: "scope.pdf", exam: true, kind: "workspace" },
 		] });
 		await workflow.dispatch({ action: "generate" });
@@ -226,6 +227,43 @@ describe("Cheat Sheet workflow", () => {
 		const version = workflow.view().preview!.version;
 		await workflow.dispatch({ action: "confirm", version });
 		expect(await workflow.deliver(version, true)).toEqual(pdf());
+	});
+
+	it.each([
+		["只准使用 B5", {}, []],
+		["不得超过一页", {}, []],
+		["正反两侧仅可使用正面", {}, []],
+		["仅在补考时，必须单面", { singleSided: true }, [{ field: "singleSided", source: "scope", quote: "必须单面" }]],
+		["禁止使用以下纸型：\n纸型：A4", { paper: "A4" }, [{ field: "paper", source: "scope", quote: "纸型：A4" }]],
+	])("holds first generation and an already confirmed record for %s", async (scope, examPrint, examEvidence) => {
+		const { workflow, root, deps } = await setup();
+		await workflow.dispatch({ action: "generate" });
+		await workflow.dispatch({ action: "layout", settings: defaultSettings, version: workflow.view().draft!.version });
+		const version = workflow.view().preview!.version;
+		await workflow.dispatch({ action: "confirm", version });
+		const path = resolve(root, "current.json");
+		const { readJsonAsync, writeJson } = await import("../storage/file-store.js");
+		const saved = await readJsonAsync<Record<string, any>>(path, {});
+		saved.inputs.scope = scope;
+		saved.examReview = { limits: examPrint, evidence: examEvidence };
+		writeJson(path, saved);
+		const restored = new CheatSheetWorkflow(root, root, deps);
+		await restored.initialize();
+		expect(restored.view().examReview?.reviewSources).toContainEqual({ where: "考试范围与限制", text: scope });
+		await expect(restored.dispatch({ action: "confirm", version })).rejects.toThrow();
+		await expect(restored.deliver(version, true)).rejects.toThrow();
+		expect(await restored.deliver(version, false)).toEqual(pdf());
+
+		deps.print.mockClear();
+		await workflow.dispatch({ action: "read", scope, settings: defaultSettings,
+			selections: [{ path: "AVL.pdf", exam: false, kind: "workspace" }] });
+		deps.generate.mockResolvedValueOnce({ ...await deps.generate("fixture"), examPrint, examEvidence });
+		await workflow.dispatch({ action: "generate" });
+		expect(workflow.view().examReview?.reviewSources?.[0].text).toBe(scope);
+		await expect(workflow.dispatch({ action: "layout", settings: defaultSettings, version: workflow.view().draft!.version })).rejects.toThrow("核对");
+		await expect(workflow.dispatch({ action: "confirm", version })).rejects.toThrow();
+		await expect(workflow.deliver(version, true)).rejects.toThrow();
+		expect(deps.print).not.toHaveBeenCalled();
 	});
 
 	it("restores verifiable legacy proofs without reviving old topic flags", async () => {
@@ -299,6 +337,16 @@ describe("Cheat Sheet workflow", () => {
 		expect(print.mock.lastCall![0]).toContain(authority ? "先右旋" : "先左旋");
 		expect(print.mock.lastCall![0]).not.toContain(authority ? "先左旋" : "先右旋");
 		if (!authority) {
+			const proof = restored.view().preview!;
+			await restored.dispatch({ action: "confirm", version: proof.version });
+			print.mockClear();
+			deps.generate.mockResolvedValueOnce({ ...base, topics: [...base.topics, {
+				title: "起手操作", core: "第一步向右做一次旋转", detail: "", sources: ["S2:P1"], optional: false,
+			}] });
+			await expect(restored.dispatch({ action: "revise", version: draft.version, instruction: "改写旋转主题" })).rejects.toThrow("核对口径");
+			expect(restored.view().draft?.markdown).not.toContain("第一步向右做一次旋转");
+			expect(print).not.toHaveBeenCalled();
+			await expect(restored.deliver(proof.version, true)).rejects.toThrow();
 			await writeFile(resolve(root, "replacement.pdf"), pdf());
 			await restored.dispatch({ action: "read", scope: "旋转", settings: defaultSettings, selections: [
 				{ path: "replacement.pdf", exam: false, kind: "workspace" }, selections[1],
@@ -309,6 +357,42 @@ describe("Cheat Sheet workflow", () => {
 			expect(restored.view().draft?.conflicts[0].selected).toBeUndefined();
 			await expect(restored.dispatch({ action: "layout", version: restored.view().draft!.version, settings: defaultSettings })).rejects.toThrow();
 		}
+	});
+
+	it("rejects a prohibited exam claim and blocks previously confirmed proofs using it", async () => {
+		const { workflow, root, deps } = await setup();
+		for (const path of ["first.pdf", "second.pdf", "prohibition.pdf"]) await writeFile(resolve(root, path), pdf());
+		await workflow.dispatch({ action: "read", scope: "旋转", settings: defaultSettings,
+			selections: ["first.pdf", "second.pdf", "prohibition.pdf"].map((path) => ({ path, exam: path === "prohibition.pdf", kind: "workspace" })) });
+		const base = await deps.generate("fixture");
+		const options = [
+			{ claim: "先左旋", condition: "同一路径", source: "S1:P1", quote: "先左旋" },
+			{ claim: "先右旋", condition: "同一路径", source: "S2:P1", quote: "先右旋" },
+		];
+		const conflict = { title: "旋转次序", reason: "次序冲突", sources: ["S1:P1", "S2:P1"], options };
+		const exam = { ...options[1], source: "E3:P1", quote: "考试禁止先右旋" };
+		deps.generate.mockResolvedValueOnce({ ...base, conflicts: [{ ...conflict, exam }] });
+		await expect(workflow.dispatch({ action: "generate" })).rejects.toThrow("无法核验考试指定口径");
+		expect(deps.print).not.toHaveBeenCalled();
+
+		deps.generate.mockResolvedValueOnce({ ...base, conflicts: [conflict] });
+		await workflow.dispatch({ action: "generate" });
+		await workflow.dispatch({ action: "chooseConflict", version: workflow.view().draft!.version, index: 0, option: 1 });
+		await workflow.dispatch({ action: "layout", settings: defaultSettings, version: workflow.view().draft!.version });
+		const version = workflow.view().preview!.version;
+		await workflow.dispatch({ action: "confirm", version });
+		const { readJsonAsync, writeJson } = await import("../storage/file-store.js");
+		const path = resolve(root, "current.json");
+		const saved = await readJsonAsync<Record<string, any>>(path, {});
+		saved.draft.conflicts[0] = { ...conflict, exam, selected: 2 };
+		writeJson(path, saved);
+		const restored = new CheatSheetWorkflow(root, root, deps);
+		await restored.initialize();
+		expect(restored.view().draft?.clarification).toContain("重新读取");
+		await expect(restored.dispatch({ action: "revise", version: restored.view().draft!.version, instruction: "继续改稿" })).rejects.toThrow("重新读取");
+		expect(await restored.deliver(version, false)).toEqual(pdf());
+		await expect(restored.dispatch({ action: "confirm", version })).rejects.toThrow();
+		await expect(restored.deliver(version, true)).rejects.toThrow();
 	});
 
 	it("keeps separately conditioned course statements as ordinary topics", async () => {
