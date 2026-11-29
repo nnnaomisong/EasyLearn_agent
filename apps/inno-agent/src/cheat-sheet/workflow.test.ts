@@ -51,7 +51,9 @@ async function setup(print = vi.fn(async () => pdf()), course?: string) {
 	const root = await mkdtemp(resolve(tmpdir(), "cheat-workflow-test-"));
 	dirs.push(root);
 	await writeFile(resolve(root, "AVL.pdf"), pdf());
-	const generate = vi.fn(async (prompt: string) => {
+	const generate = vi.fn(async (prompt: string): Promise<Record<string, unknown> & { topics: Array<{
+		title: string; core: string; detail: string; sources: string[]; optional: boolean;
+	}> }> => {
 		const base = {
 			topics: [{ title: "AVL 旋转", core: "失衡时用旋转恢复平衡", detail: "按插入路径选择单旋或双旋。", sources: ["S1:P1"], optional: false }],
 			excluded: [], conflicts: [], clarification: "", changes: "", examPrint: {},
@@ -60,7 +62,7 @@ async function setup(print = vi.fn(async () => pdf()), course?: string) {
 			base.topics[0].detail = "自评对 LR 步骤不熟，按插入路径把两次旋转分步记。[W1]";
 			base.topics[0].sources.push("W1");
 		}
-		return base as Omit<typeof base, "examPrint" | "conflicts"> & Record<string, unknown>;
+		return prompt.startsWith("复核 Cheat Sheet 改稿") ? { topics: [], status: "clear" } : base;
 	});
 	const evidence = vi.fn(async () => ({
 		learning: [{ topic: "AVL 旋转", id: "ev1", event: "e1", kind: "self_report", concept: "avl", result: "partial" }],
@@ -379,9 +381,9 @@ describe("Cheat Sheet workflow", () => {
 			print.mockClear();
 			deps.generate.mockResolvedValueOnce({ ...base, topics: [...base.topics, {
 				title: "起手操作", core: "第一步向右做一次旋转", detail: "", sources: ["S2:P1"], optional: false,
-			}] });
-			await expect(restored.dispatch({ action: "revise", version: draft.version, instruction: "改写旋转主题" })).rejects.toThrow("核对口径");
-			expect(restored.view().draft?.topics.map(({ core }) => core)).not.toContain("第一步向右做一次旋转");
+			}] }).mockResolvedValueOnce({ topics: [], status: "conflict", decision: 0, change: 0, reason: "首步方向冲突" });
+			await restored.dispatch({ action: "revise", version: draft.version, instruction: "改写旋转主题" });
+			expect(restored.view().draft?.conflictReview?.status).toBe("conflict");
 			expect(restored.view().draft?.markdown).toContain("待复核改动「起手操作」：第一步向右做一次旋转");
 			expect(print).not.toHaveBeenCalled();
 			await expect(restored.deliver(proof.version, true)).rejects.toThrow();
@@ -427,34 +429,50 @@ describe("Cheat Sheet workflow", () => {
 			return restored;
 		};
 		expect(await (await restore()).deliver(version, true)).toEqual(pdf());
-		const opposite = { title: "起手操作", core: "第一步向右做一次旋转", detail: "", sources: ["S2:P1"], optional: false };
+		const opposite = { title: "起手操作", core: "右旋作为第一步", detail: "", sources: ["S2:P1"], optional: false };
+		const modelConflict = { topics: [], status: "conflict", decision: 0, change: 0, reason: "同一知识点的第一步旋转方向相反" };
 		const proposals: Array<[typeof clean, string]> = [
-			...["S2:P1", "S2:P2", "S3:P1"].map<[typeof clean, string]>((source, i) => [
-				{ ...clean, conflicts: [], topics: [balance, { ...opposite, sources: [source] }] },
-				["second.pdf 原件第 1 页", "second.pdf 原件第 2 页", "AVL.pdf 原件第 1 页"][i],
-			]),
+			...[opposite.core, "第一步向右做一次旋转"].flatMap((core) =>
+				["S2:P1", "S2:P2", "S3:P1"].map<[typeof clean, string]>((source, i) => [
+					{ ...clean, conflicts: [], topics: [balance, { ...opposite, core, sources: [source] }] },
+					["second.pdf 原件第 1 页", "second.pdf 原件第 2 页", "AVL.pdf 原件第 1 页"][i],
+				])),
 			[{ ...clean, conflicts: [{ ...conflict, title: "另一个起手冲突" }] }, "second.pdf 原件第 1 页"],
 		];
 		for (const [proposal, where] of proposals) {
+			writeJson(path, saved);
 			const restored = await restore();
 			print.mockClear();
-			deps.generate.mockResolvedValueOnce(proposal);
-			await expect(restored.dispatch({ action: "revise", version: restored.view().draft!.version, instruction: "改写步骤" })).rejects.toThrow("核对口径");
+			deps.generate.mockClear();
+			deps.generate.mockResolvedValueOnce(proposal).mockResolvedValueOnce(modelConflict);
+			await restored.dispatch({ action: "revise", version: restored.view().draft!.version, instruction: "改写步骤" });
+			const [revisionPrompt, reviewPrompt] = deps.generate.mock.calls.map(([prompt]) => JSON.parse(prompt.split("\n").at(-1)!));
+			expect(revisionPrompt.selectedClaims).toMatchObject([{ claim: "先左旋", quote: "先左旋", where: "first.pdf 原件第 1 页" }]);
+			expect(reviewPrompt.decisions).toEqual(revisionPrompt.selectedClaims);
+			expect(reviewPrompt.changes).toHaveLength(1);
+			expect(reviewPrompt.changes[0].where).toContain(where);
 			expect(restored.view().draft?.conflicts[0].selected).toBe(0);
+			expect(restored.view().draft?.conflictReview?.status).toBe("conflict");
 			expect(restored.view().draft?.markdown).toContain(where);
 			expect(restored.view().draft?.markdown).toContain("待复核改动");
+			expect(restored.view().draft?.markdown).toContain("出处：first.pdf 原件第 1 页");
 			await expect(restored.dispatch({ action: "confirm", version })).rejects.toThrow();
 			await expect(restored.deliver(version, true)).rejects.toThrow();
 			const restarted = await restore();
+			expect(deps.generate).toHaveBeenCalledTimes(2);
 			await expect(restarted.dispatch({ action: "layout", settings: defaultSettings, version: restarted.view().draft!.version })).rejects.toThrow();
 			expect(await restarted.deliver(version, false)).toEqual(pdf());
 			await expect(restarted.deliver(version, true)).rejects.toThrow();
 			expect(print).not.toHaveBeenCalled();
 		}
 
-		writeJson(path, { ...saved, draft: { ...saved.draft, topics: [balance, { ...opposite, sources: ["S3:P1"] }] } });
+		const legacy = { ...saved, draft: { ...saved.draft, conflictReview: undefined } };
+		writeJson(path, legacy);
+		expect(await (await restore()).deliver(version, true)).toEqual(pdf());
+		writeJson(path, { ...legacy, draft: { ...legacy.draft, topics: [balance, { ...opposite, sources: ["S3:P1"] }] } });
+		deps.generate.mockResolvedValueOnce({ ...modelConflict, change: 1 });
 		const restored = await restore();
-		expect(restored.view().draft?.clarification).toContain("第一步向右做一次旋转");
+		expect(restored.view().draft?.clarification).toContain("右旋作为第一步");
 		await expect(restored.dispatch({ action: "layout", settings: defaultSettings, version: restored.view().draft!.version })).rejects.toThrow();
 		await expect(restored.dispatch({ action: "confirm", version })).rejects.toThrow();
 		await expect(restored.deliver(version, true)).rejects.toThrow();
@@ -466,7 +484,69 @@ describe("Cheat Sheet workflow", () => {
 		expect(restored.view().draft?.markdown).toContain("已采用 · 先左旋");
 		expect(print.mock.lastCall?.[0]).toContain("先左旋");
 		expect(print.mock.lastCall?.[0]).toContain("左子树高度减右子树高度");
-		expect(print.mock.lastCall?.[0]).not.toMatch(/先右旋|第一步向右/);
+		expect(print.mock.lastCall?.[0]).not.toMatch(/先右旋|右旋作为第一步/);
+		const updated = restored.view().preview!.version;
+		await restored.dispatch({ action: "confirm", version: updated });
+		expect(await restored.deliver(updated, true)).toEqual(pdf());
+	});
+
+	it.each(["uncertain", "invalid", "unavailable"])("keeps %s conflict review pending through restart and explicit choice", async (outcome) => {
+		const print = vi.fn(async (_content: string) => pdf());
+		const { workflow, root, deps } = await setup(print);
+		const names = ["first.pdf", "second.pdf"];
+		for (const name of names) await writeFile(resolve(root, name), pdf());
+		await workflow.dispatch({ action: "read", scope: "AVL", settings: defaultSettings,
+			selections: names.map((path) => ({ path, exam: false, kind: "workspace" })) });
+		const base = await deps.generate("fixture");
+		const conflict = { title: "旋转次序", reason: "同一路径次序冲突", sources: ["S1:P1", "S2:P1"], options: [
+			{ claim: "先左旋", condition: "同一路径", source: "S1:P1", quote: "先左旋" },
+			{ claim: "先右旋", condition: "同一路径", source: "S2:P1", quote: "先右旋" },
+		] };
+		deps.generate.mockResolvedValueOnce({ ...base, conflicts: [conflict] });
+		await workflow.dispatch({ action: "generate" });
+		await workflow.dispatch({ action: "chooseConflict", index: 0, option: 0, version: workflow.view().draft!.version });
+		await workflow.dispatch({ action: "layout", version: workflow.view().draft!.version, settings: defaultSettings });
+		const proof = workflow.view().preview!;
+		await workflow.dispatch({ action: "confirm", version: proof.version });
+		print.mockClear();
+
+		const change = { title: "起手", core: "右旋作为第一步", detail: "", sources: ["S2:P1"], optional: false };
+		const draftOutput = { ...base, topics: [...base.topics, change], conflictReview: { status: "clear" } };
+		deps.generate.mockResolvedValueOnce(draftOutput);
+		if (outcome === "unavailable") deps.generate.mockRejectedValueOnce(new Error("request failed"));
+		else deps.generate.mockResolvedValueOnce({ topics: [], status: "uncertain", decision: 0,
+			change: outcome === "invalid" ? 99 : 0, reason: "无法定位同一知识点" });
+		await workflow.dispatch({ action: "revise", version: workflow.view().draft!.version, instruction: "补充起手操作" });
+		const draft = workflow.view().draft!;
+		expect(draft.conflictReview?.status).toBe("uncertain");
+		expect(draft.conflicts[0].selected).toBe(0);
+		expect(draft.markdown).toContain("右旋作为第一步");
+		expect(draft.clarification).toContain("first.pdf 原件第 1 页");
+		expect(draft.clarification).toContain("second.pdf 原件第 1 页");
+		expect(print).not.toHaveBeenCalled();
+		const restored = new CheatSheetWorkflow(root, root, deps);
+		deps.generate.mockClear();
+		await restored.initialize();
+		expect(deps.generate).not.toHaveBeenCalled();
+		expect(restored.view().draft?.version).toBe(draft.version);
+		await expect(restored.dispatch({ action: "layout", version: draft.version, settings: defaultSettings })).rejects.toThrow();
+		await expect(restored.dispatch({ action: "confirm", version: proof.version })).rejects.toThrow();
+		await expect(restored.deliver(proof.version, true)).rejects.toThrow();
+		expect(await restored.deliver(proof.version, false)).toEqual(pdf());
+
+		// An unrelated edit must not cause an already-blocked paragraph to escape review.
+		deps.generate.mockResolvedValueOnce({ ...draftOutput, changes: "仅修改草稿说明" })
+			.mockResolvedValueOnce({ topics: [], status: "conflict", decision: 0, change: 1, reason: "首步方向相反" });
+		await restored.dispatch({ action: "revise", version: draft.version, instruction: "只改草稿说明" });
+		expect(restored.view().draft?.conflictReview?.status).toBe("conflict");
+		expect(print).not.toHaveBeenCalled();
+		await restored.dispatch({ action: "chooseConflict", index: 0, option: 1, version: restored.view().draft!.version });
+		const reselected = restored.view().draft!;
+		expect(reselected.conflicts[0].selected).toBe(1);
+		expect(reselected.conflictReview?.status).toBe("clear");
+		await restored.dispatch({ action: "layout", version: reselected.version, settings: defaultSettings });
+		expect(print.mock.lastCall?.[0]).toContain("先右旋");
+		expect(print.mock.lastCall?.[0]).not.toContain("先左旋");
 		const updated = restored.view().preview!.version;
 		await restored.dispatch({ action: "confirm", version: updated });
 		expect(await restored.deliver(updated, true)).toEqual(pdf());
