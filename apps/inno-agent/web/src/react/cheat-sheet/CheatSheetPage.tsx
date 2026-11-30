@@ -56,18 +56,17 @@ function Notice({ children }: { children?: string }) {
 }
 
 type PreparedSheet = { id: string; record: SheetRecord };
-type GenerationInputs = Paper & { name: string; course: string; requirements: string; files: string[]; orientation: SheetLayout["orientation"] };
 
-async function startGeneration(id: string, inputs?: GenerationInputs) {
+async function runSheetRequest(id: string, run: () => Promise<SheetRecord>) {
 	try {
-		return { record: await sheetAction(id, "generate", inputs ?? {}) };
+		return { record: await run() };
 	} catch (failure) {
 		const record = await getSheet(id).catch(() => undefined);
 		return { record, error: errorText(failure) };
 	}
 }
 
-type PendingGeneration = PreparedSheet & { result: ReturnType<typeof startGeneration> };
+type PendingSheet = PreparedSheet & { result: ReturnType<typeof runSheetRequest> };
 
 function PaperControls({ paper, onChange }: { paper: Paper; onChange: (paper: Paper) => void }) {
 	return <>
@@ -91,7 +90,7 @@ function PaperControls({ paper, onChange }: { paper: Paper; onChange: (paper: Pa
 	</>;
 }
 
-function CreateSheet({ initial, onGenerate }: { initial?: PreparedSheet; onGenerate: (prepared: PreparedSheet, inputs?: GenerationInputs) => void }) {
+function CreateSheet({ initial, onPrepared }: { initial?: PreparedSheet; onPrepared: (prepared: PreparedSheet, files: File[]) => void }) {
 	const [name, setName] = useState(initial?.record.name ?? "");
 	const [course, setCourse] = useState(initial?.record.course ?? "");
 	const [paper, setPaper] = useState<Paper>(initial?.record.paper ?? defaultPaper);
@@ -99,7 +98,7 @@ function CreateSheet({ initial, onGenerate }: { initial?: PreparedSheet; onGener
 	const [files, setFiles] = useState<File[]>([]);
 	const [requirements, setRequirements] = useState(initial?.record.requirements ?? "");
 	const [ready, setReady] = useState(initial);
-	const [working, setWorking] = useState("");
+	const [working, setWorking] = useState(false);
 	const [error, setError] = useState(initial?.record.error ?? "");
 	const fileInput = useRef<HTMLInputElement>(null);
 	const active = useRef(true);
@@ -117,26 +116,15 @@ function CreateSheet({ initial, onGenerate }: { initial?: PreparedSheet; onGener
 		if (busy || invalidSelection) return;
 		setError("");
 		try {
-			if (!ready) {
-				if (!name.trim() || !files.length) throw new Error("请输入名称并选择至少一份资料");
-				setWorking("正在准备上传…");
-				const { id } = await newSheet();
-				const uploaded: string[] = [];
-				for (const [index, file] of files.entries()) {
-					setWorking(`正在上传资料（${index + 1}/${files.length}）…`);
-					uploaded.push((await uploadSheetSource(id, file)).file);
-				}
-				const inputs = { ...paper, name: name.trim(), course: course.trim(), orientation, files: uploaded, requirements };
-				if (active.current) onGenerate({ id, record: { name: inputs.name, course: inputs.course,
-					files: files.map((file) => file.name), requirements, paper, layout: { ...defaultLayout, orientation },
-					limit: targetPages(paper), revision: 0, gaps: [], sourceCount: 0, messages: [], working: true, phase: "read" } }, inputs);
-			} else if (active.current) {
-				onGenerate(ready);
-			}
+			if (!name.trim() || !files.length) throw new Error("请输入名称并选择至少一份资料");
+			setWorking(true);
+			const prepared = await newSheet({ ...paper, name: name.trim(), course: course.trim(), orientation, requirements,
+				files: files.map(({ name, size }) => ({ name, size })) });
+			if (active.current) onPrepared(prepared, files);
 		} catch (failure) {
 			setError(errorText(failure));
 		} finally {
-			setWorking("");
+			setWorking(false);
 		}
 	}
 
@@ -208,7 +196,7 @@ function CreateSheet({ initial, onGenerate }: { initial?: PreparedSheet; onGener
 					</Button>
 				</div>
 			</fieldset>
-			{working && <p role="status" className="flex items-center gap-2 text-sm"><Spinner size={16} />{working}</p>}
+			{working && <p role="status" className="flex items-center gap-2 text-sm"><Spinner size={16} />正在准备上传…</p>}
 			<Notice>{error}</Notice>
 		</form>
 	);
@@ -508,11 +496,55 @@ function GeneratingSheet({ record, running, error, onRetry }: {
 	</section>;
 }
 
-function SavedSheet({ id, stage, initial, onGenerate }: {
-	id: string; stage: string; initial?: PendingGeneration; onGenerate: (prepared: PreparedSheet, inputs?: GenerationInputs) => void;
+function UploadingSheet({ record, uploads, running, error, onUpload, onContinue }: {
+	record: SheetRecord; uploads: NonNullable<SheetRecord["uploads"]>; running: boolean; error: string;
+	onUpload: (slot: number, file: File) => void; onContinue: () => void;
+}) {
+	const [selectionError, setSelectionError] = useState("");
+	const input = useRef<HTMLInputElement>(null);
+	const selectedSlot = useRef<number>(undefined);
+	const count = uploads.filter(({ received }) => received).length;
+
+	return <section className="sheet-stage">
+		<header className="sheet-header">
+			<div><h2 className="break-words font-medium">{record.name}</h2><p className="text-sm text-[var(--inno-text-muted)]">{summary(record.paper)}</p></div>
+			<Button variant="secondary" onClick={() => openStage()}>新建</Button>
+		</header>
+		<div className="sheet-create">
+			<p role="status">{running && <Spinner size={16} />} 已上传 {count}/{uploads.length} 份</p>
+			<input ref={input} type="file" accept={sourceLimits.extensions.join(",")} hidden onChange={(event) => {
+				const file = event.target.files?.[0];
+				event.target.value = "";
+				const slot = uploads.find(({ slot }) => slot === selectedSlot.current);
+				if (!file || !slot || running) return;
+				if (file.name !== slot.name || file.size !== slot.size) {
+					setSelectionError(`请选择原文件 ${slot.name}（${sourceSize(slot.size)}）`);
+				} else {
+					setSelectionError("");
+					onUpload(slot.slot, file);
+				}
+			}} />
+			<ul aria-label="上传文件" className="divide-y divide-[var(--inno-border)]">
+				{uploads.map(({ slot, name, size, received }) => <li key={slot} className="flex items-center justify-between gap-3 py-2">
+					<div className="min-w-0 break-all">
+						<p>{name}</p>
+						<p className="text-sm text-[var(--inno-text-muted)]">{sourceSize(size)} · {received ? "已上传" : "待上传"}</p>
+					</div>
+					{!received && <Button variant="secondary" size="xs" className="shrink-0" disabled={running}
+						aria-label={`补传 ${name}`} onClick={() => { selectedSlot.current = slot; input.current?.click(); }}>补传</Button>}
+				</li>)}
+			</ul>
+			{!running && count === uploads.length && <Button variant="primary" onClick={onContinue}>继续生成</Button>}
+			<Notice>{selectionError || error}</Notice>
+		</div>
+	</section>;
+}
+
+function SavedSheet({ id, stage, initial, onPrepared }: {
+	id: string; stage: string; initial?: PendingSheet; onPrepared: (prepared: PreparedSheet, files: File[]) => void;
 }) {
 	const [record, setRecord] = useState<SheetRecord | undefined>(initial?.record);
-	const [request, setRequest] = useState<PendingGeneration["result"] | undefined>(initial?.result);
+	const [request, setRequest] = useState<PendingSheet["result"] | undefined>(initial?.result);
 	const [generationError, setGenerationError] = useState("");
 	const [selectedLayout, setSelectedLayout] = useState<SheetLayout>();
 	const [error, setError] = useState("");
@@ -557,22 +589,43 @@ function SavedSheet({ id, stage, initial, onGenerate }: {
 	}, [id, generating]);
 
 	function receive(fresh: SheetRecord) {
-		setRecord((previous) => previous && previous.revision > fresh.revision ? previous : fresh);
+		setRecord((previous) => {
+			if (previous && previous.revision > fresh.revision) return previous;
+			const previousUploads = previous?.uploads;
+			if (previous?.revision === fresh.revision && previousUploads && fresh.uploads) {
+				// Polls can arrive out of order. A completed file stays completed in this upload plan.
+				return { ...fresh, uploads: fresh.uploads.map((file, i) => ({
+					...file, received: file.received || previousUploads[i].received,
+				})) };
+			}
+			return fresh;
+		});
+	}
+
+	function run(operation: () => Promise<SheetRecord>) {
+		setGenerationError("");
+		setRequest(runSheetRequest(id, operation));
+	}
+
+	function retryGeneration() {
+		run(() => sheetAction(id, "generate", {}));
 	}
 
 	if (error && !record) return <div className="space-y-3 p-5"><Notice>{error}</Notice>
 		<Button variant="secondary" onClick={() => { setError(""); setAttempt(attempt + 1); }}>重试</Button>{" "}
 		<Button variant="secondary" onClick={() => openStage()}>新建</Button></div>;
 	if (!record) return <div className="p-5" role="status"><Spinner size={18} />正在读取制作记录…</div>;
+	if (record.uploads) return <UploadingSheet record={record} uploads={record.uploads} running={generating}
+		error={generationError || record.error || ""} onContinue={retryGeneration} onUpload={(slot, file) => run(async () => {
+			await uploadSheetSource(id, slot, file);
+			return getSheet(id);
+		})} />;
 	if (!record.draft) {
 		if (!record.sourceCount && !generating && record.phase !== "read" && record.gaps.length > 0) {
-			return <CreateSheet initial={{ id, record }} onGenerate={onGenerate} />;
+			return <CreateSheet initial={{ id, record }} onPrepared={onPrepared} />;
 		}
 		return <GeneratingSheet record={record} running={generating} error={generationError || (generating ? "" : record.error ?? "")}
-			onRetry={() => {
-				setGenerationError("");
-				setRequest(startGeneration(id));
-			}} />;
+			onRetry={retryGeneration} />;
 	}
 	return stage === "layout"
 		? <LayoutSheet id={id} record={record} onRecord={receive}
@@ -582,7 +635,7 @@ function SavedSheet({ id, stage, initial, onGenerate }: {
 
 export default function CheatSheetPage() {
 	const [location, setLocation] = useState(locationState);
-	const [pending, setPending] = useState<PendingGeneration>();
+	const [pending, setPending] = useState<PendingSheet>();
 	useEffect(() => {
 		const update = () => setLocation(locationState());
 		window.addEventListener("popstate", update);
@@ -592,10 +645,13 @@ export default function CheatSheetPage() {
 			window.removeEventListener(NAVIGATION_HISTORY_CHANGE_EVENT, update);
 		};
 	}, []);
-	function generate(prepared: PreparedSheet, inputs?: GenerationInputs) {
-		setPending({ ...prepared, result: startGeneration(prepared.id, inputs) });
-		openStage(prepared.id);
+	function prepare({ id, record }: PreparedSheet, files: File[]) {
+		setPending({ id, record, result: runSheetRequest(id, async () => {
+			for (const [slot, file] of files.entries()) await uploadSheetSource(id, slot, file);
+			return getSheet(id);
+		}) });
+		openStage(id);
 	}
 	return location.id ? <SavedSheet key={location.id} id={location.id} stage={location.stage}
-		initial={pending?.id === location.id ? pending : undefined} onGenerate={generate} /> : <CreateSheet onGenerate={generate} />;
+		initial={pending?.id === location.id ? pending : undefined} onPrepared={prepare} /> : <CreateSheet onPrepared={prepare} />;
 }

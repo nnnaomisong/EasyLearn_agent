@@ -43,6 +43,7 @@ type State = {
 	workspace?: string; revision?: number; draftHistory?: Array<{ draft: Draft; inputs: Inputs; sources: Array<{ id: string; where: string }> }>; proofHistory?: Preview[]; gapsAccepted?: boolean;
 	inputs: Inputs; sources: Source[]; gaps: string[]; draft?: Draft; reviewed?: string;
 	preview?: Preview; webFontSize?: number; confirmed?: string; printOmissions: number[];
+	uploadSizes?: number[];
 	busy?: "read" | "model" | "print"; error?: { code: string; message: string };
 };
 type Dependencies = {
@@ -406,6 +407,19 @@ export class CheatSheetWorkflow {
 		return version ? readFile(await this.markdownPath(version), "utf8") : undefined;
 	}
 
+	async uploads() {
+		const { uploadSizes, inputs } = this.state;
+		if (!uploadSizes) return undefined;
+		const root = await resolveContainedPathAsync(this.stateDir, "uploads");
+		return Promise.all(inputs.selections.map(async ({ name, path }, slot) => {
+			const size = uploadSizes[slot];
+			const file = root && await resolveContainedPathAsync(root, path);
+			const info = file ? await stat(file).catch(() => undefined) : undefined;
+			// Uploads are published by atomic rename. A partial file never counts as received.
+			return { slot, name, size, path, received: info?.isFile() === true && info.size === size };
+		}));
+	}
+
 	view() {
 		const { inputs, draft, reviewed, preview, confirmed, busy, gaps, sources, error, printOmissions } = this.state;
 		const visibleDraft = draft && { ...draft, conflicts: draft.conflicts.map((conflict) =>
@@ -452,10 +466,24 @@ export class CheatSheetWorkflow {
 
 	private async apply(request: Action) {
 		switch (request.action) {
+			case "prepareUploads": {
+				const inputs = this.sourceInputs(request);
+				const { uploadSizes } = request;
+				if (!this.web || this.state.inputs.selections.length || this.state.draft || !Array.isArray(uploadSizes)
+					|| uploadSizes.length !== inputs.selections.length
+					|| uploadSizes.some((size) => !Number.isSafeInteger(size) || size < 1 || size > sourceLimits.bytes)) {
+					return invalid("待上传文件清单无效");
+				}
+				await this.save({ ...this.state, inputs, uploadSizes });
+				return;
+			}
 			case "read": return this.readSources(request);
 			case "generate":
 				if (this.state.draft) return invalid("已有草稿，请使用改稿");
-				if (this.web && request.selections !== undefined) await this.readSources(request);
+				if (this.state.uploadSizes) {
+					if ((await this.uploads())?.some(({ received }) => !received)) return invalid("请先上传剩余文件");
+					await this.readSources({ ...this.state.inputs, action: "read" });
+				} else if (this.web && request.selections !== undefined) await this.readSources(request);
 				else if (this.web && !this.state.sources.length && this.state.error?.code === "INTERRUPTED"
 					&& this.state.inputs.selections.length) await this.readSources({ ...this.state.inputs, action: "read" });
 				if (this.web && !this.state.sources.some(({ id }) => id.startsWith("S"))) {
@@ -509,7 +537,7 @@ export class CheatSheetWorkflow {
 			draftHistory: [...(this.state.draftHistory ?? []), { draft: next, inputs, sources: sources.map(({ id, where }) => ({ id, where })) }] });
 	}
 
-	private async readSources(request: Action) {
+	private sourceInputs(request: Action): Inputs {
 		const { course, name, scope, selections, settings } = request;
 		const limits = this.web ? sourceLimits : standaloneSourceLimits;
 		if (Array.isArray(selections) && selections.length > limits.count) {
@@ -526,12 +554,17 @@ export class CheatSheetWorkflow {
 			return { path: s.path, kind: s.kind, exam: s.exam,
 				name: s.kind === "upload" ? basename(s.path).replace(/^[a-f0-9-]{36}-/, "") : basename(s.path) };
 		});
-		const inputs = { name: typeof name === "string" ? name : undefined, course: course?.trim() || undefined, scope, selections: chosen, settings: settingsOf(settings) };
+		return { name: typeof name === "string" ? name : undefined, course: course?.trim() || undefined, scope, selections: chosen, settings: settingsOf(settings) };
+	}
+
+	private async readSources(request: Action) {
+		const inputs = this.sourceInputs(request);
+		const limits = this.web ? sourceLimits : standaloneSourceLimits;
 		await this.save({ ...this.state, inputs, sources: [], gaps: [], draft: undefined, reviewed: undefined,
-			confirmed: undefined, gapsAccepted: undefined, busy: "read", error: undefined, printOmissions: [] });
+			confirmed: undefined, gapsAccepted: undefined, busy: "read", error: undefined, printOmissions: [], uploadSizes: undefined });
 		const sources: Source[] = [];
 		const gaps: string[] = [];
-		for (const [index, selection] of chosen.entries()) {
+		for (const [index, selection] of inputs.selections.entries()) {
 			const root = selection.kind === "workspace" ? this.workspace : resolve(this.stateDir, "uploads");
 			const path = await resolveContainedPathAsync(root, selection.path);
 			try {

@@ -12,6 +12,7 @@ export type SheetRecord = {
 	layout: SheetLayout;
 	limit: number;
 	working: boolean;
+	uploads?: Array<{ slot: number; name: string; size: number; received: boolean }>;
 	phase?: "read" | "model" | "print";
 	gaps: string[];
 	sourceCount: number;
@@ -43,10 +44,14 @@ const base = "/api/cheat-sheet";
 const recordUrl = (id: string) => `${base}/${encodeURIComponent(id)}`;
 const post = <T,>(url: string, body: unknown) => apiFetch<T>(url, { method: "POST", body: JSON.stringify(body) });
 
-export const newSheet = () => post<{ id: string }>(base, {});
+type NewSheetInputs = Paper & {
+	name: string; course: string; requirements: string; orientation: SheetLayout["orientation"];
+	files: Array<{ name: string; size: number }>;
+};
+export const newSheet = (inputs: NewSheetInputs) => post<{ id: string; record: SheetRecord }>(base, inputs);
 export const getSheet = (id: string, signal?: AbortSignal) => apiFetch<SheetRecord>(recordUrl(id), { signal });
-export const uploadSheetSource = (id: string, file: File) => apiFetch<{ file: string }>(
-	`${recordUrl(id)}/upload?name=${encodeURIComponent(file.name)}`, {
+export const uploadSheetSource = (id: string, slot: number, file: File) => apiFetch<{ file: string }>(
+	`${recordUrl(id)}/upload?slot=${slot}&name=${encodeURIComponent(file.name)}`, {
 		method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" },
 	},
 );

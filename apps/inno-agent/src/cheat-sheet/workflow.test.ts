@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -78,6 +78,37 @@ async function setup(print = vi.fn(async () => pdf()), course?: string, web = fa
 }
 
 describe("Cheat Sheet workflow", () => {
+	it("restores the upload plan and starts once all files have been published", async () => {
+		const { root, deps } = await setup(undefined, undefined, true);
+		const stateDir = resolve(root, "record");
+		const uploads = resolve(stateDir, "uploads");
+		await mkdir(uploads, { recursive: true });
+		const workflow = new CheatSheetWorkflow(stateDir, root, deps, true);
+		await workflow.initialize();
+		const sample = pdf();
+		await workflow.dispatch({ action: "prepareUploads", name: "复习", course: "数据结构", scope: "旋转", settings: defaultSettings,
+			uploadSizes: [sample.length, sample.length],
+			selections: ["first.pdf", "second.pdf"].map((path) => ({ path, kind: "upload", exam: false })) });
+		await writeFile(resolve(uploads, "first.pdf"), sample);
+		await writeFile(resolve(uploads, "second.part"), sample);
+
+		const resumed = new CheatSheetWorkflow(stateDir, root, deps, true);
+		await resumed.initialize();
+		expect(resumed.view().inputs).toMatchObject({ name: "复习", course: "数据结构", scope: "旋转" });
+		expect(await resumed.uploads()).toMatchObject([{ name: "first.pdf", received: true }, { name: "second.pdf", received: false }]);
+		await expect(resumed.dispatch({ action: "generate" })).rejects.toThrow("请先上传剩余文件");
+		expect(deps.generate).not.toHaveBeenCalled();
+
+		await rename(resolve(uploads, "second.part"), resolve(uploads, "second.pdf"));
+		const complete = resumed.dispatch({ action: "generate" });
+		const duplicate = resumed.dispatch({ action: "generate" });
+		await expect(duplicate).rejects.toThrow("已有草稿");
+		await complete;
+		expect(deps.generate).toHaveBeenCalledTimes(1);
+		expect(resumed.view()).toMatchObject({ sourceCount: 2, preview: { valid: true } });
+		expect(await resumed.uploads()).toBeUndefined();
+	});
+
 	it("reads and generates from all thirty Web sources and rejects a thirty-first", async () => {
 		const { workflow, deps } = await setup(undefined, undefined, true);
 		const selections = Array.from({ length: 30 }, () => ({ path: "AVL.pdf", exam: false, kind: "workspace" }));

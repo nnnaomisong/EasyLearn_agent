@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, open, stat, unlink } from "node:fs/promises";
+import { mkdir, open, rename, stat, unlink } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import type { InnoConfig } from "../../config.js";
@@ -31,8 +31,13 @@ function printSettings(paper: Paper, layout: SheetLayout): PrintSettings {
 	};
 }
 
-async function uploadSource(req: IncomingMessage, dir: string, name: string) {
-	if (!name || name !== basename(name) || /[\\\u0000-\u001f]/.test(name) || name.length > sourceLimits.name || !supportsSource(name)) {
+function validUploadName(name: unknown): name is string {
+	return typeof name === "string" && name === basename(name) && !/[\\\u0000-\u001f]/.test(name)
+		&& name.length <= sourceLimits.name && supportsSource(name);
+}
+
+async function uploadSource(req: IncomingMessage, dir: string, name: string, slot?: { path: string; size: number }) {
+	if (!validUploadName(name)) {
 		throw new HttpError(400, "仅支持文件名有效的 PDF、PPTX 和 DOCX");
 	}
 	const exceedsLimit = () => new HttpError(413, `${name} 超过 ${sourceLimits.bytes / 1024 ** 2} MiB`);
@@ -40,10 +45,11 @@ async function uploadSource(req: IncomingMessage, dir: string, name: string) {
 		req.resume();
 		throw exceedsLimit();
 	}
-	const id = `${randomUUID()}-${name}`;
+	const id = slot?.path ?? `${randomUUID()}-${name}`;
 	const uploads = await contained(dir, "uploads");
 	const path = await contained(uploads, id);
-	const file = await open(path, "wx", 0o600);
+	const partial = await contained(uploads, `${randomUUID()}.part`);
+	const file = await open(partial, "wx", 0o600);
 	try {
 		try {
 			// Await each write so bigger uploads do not retain the whole body in memory.
@@ -54,17 +60,42 @@ async function uploadSource(req: IncomingMessage, dir: string, name: string) {
 					req.resume();
 					throw exceedsLimit();
 				}
+				if (slot && size > slot.size) {
+					req.resume();
+					throw new HttpError(422, "文件大小与待上传记录不一致");
+				}
 				await file.writeFile(chunk);
 			}
 			if (!size) throw new HttpError(400, "文件为空");
+			if (slot && size !== slot.size) throw new HttpError(422, "文件大小与待上传记录不一致");
 		} finally {
 			await file.close();
 		}
+		// Refresh can race the upload response. Only the completed file is visible to the workflow.
+		await rename(partial, path);
 	} catch (error) {
-		await unlink(path).catch(() => logger.warn("Cheat Sheet partial upload cleanup failed"));
+		await unlink(partial).catch(() => logger.warn("Cheat Sheet partial upload cleanup failed"));
 		throw error;
 	}
 	return id;
+}
+
+type ActionBody = Partial<Paper & SheetLayout> & Record<string, unknown>;
+
+async function actionBody(req: IncomingMessage) {
+	const data = await readBody(req, { maxBytes: 96 * 1024 });
+	if (!data || typeof data !== "object" || Array.isArray(data)) throw new HttpError(400, "操作格式无效");
+	return data as ActionBody;
+}
+
+function sourceSettings(body: ActionBody) {
+	if (!isPaper(body) || (body.targetPages !== undefined && body.targetPages !== targetPages(body))) {
+		throw new HttpError(422, "请选择有效的纸型、纸张张数和打印方式");
+	}
+	if (body.orientation !== undefined && body.orientation !== "portrait" && body.orientation !== "landscape") {
+		throw new HttpError(422, "请选择有效的纸张方向");
+	}
+	return printSettings(body, { ...defaultLayout, orientation: body.orientation ?? defaultLayout.orientation });
 }
 
 function openReviewStream(res: ServerResponse) {
@@ -100,6 +131,23 @@ function publicError(error: unknown) {
 export function createCheatSheetRoutes(paths: RuntimePaths, getConfig: () => InnoConfig) {
 	const records = new Map<string, { workflow: Promise<CheatSheetWorkflow>; users: number; writing: boolean }>();
 
+	async function openWorkflow(dir: string) {
+		const workflow = new CheatSheetWorkflow(dir, paths.workspaceDir, {
+			generate: async (prompt, onText) => (await makeContentModel(paths.configDir, dir, getConfig()))(prompt, onText),
+			evidence: async (request) => {
+				const memory = getConfig().memory;
+				const l1 = memory?.l1Enabled !== false;
+				const l2 = memory?.l2Enabled !== false;
+				if (!l1 && !l2) return { learning: [], wiki: [] };
+				return worker<EvidenceResult>({ action: "evidence", path: paths.dataDir, data: { ...request, l1, l2 } });
+			},
+			print: (content, settings, size) => printPdf(process.env.CHEAT_SHEET_CHROME
+				|| (process.platform === "darwin" ? macChrome : "chromium"), content, settings, size, { checkOverflow: true, annotateInvalidMath: true }),
+		}, true);
+		await workflow.initialize();
+		return workflow;
+	}
+
 	async function snapshot(workflow: CheatSheetWorkflow, file: string, working: boolean) {
 		const view = workflow.view();
 		const { settings, selections, name, course, scope } = view.inputs;
@@ -113,6 +161,7 @@ export function createCheatSheetRoutes(paths: RuntimePaths, getConfig: () => Inn
 				columns: settings.columns || defaultLayout.columns, fontSize: view.webFontSize ?? defaultLayout.fontSize,
 			},
 			limit: view.limit, working, phase: view.busy, gaps: view.gaps, sourceCount: view.sourceCount, error: view.error?.message, generation: view.generation,
+			uploads: (await workflow.uploads())?.map(({ slot, name, size, received }) => ({ slot, name, size, received })),
 			draft: draft && {
 				version: draft.version, markdown: await workflow.savedMarkdown(draft.version),
 				blocked: view.blocked, clarification: draft.clarification, readingNotes: draft.readingNotes,
@@ -147,10 +196,27 @@ export function createCheatSheetRoutes(paths: RuntimePaths, getConfig: () => Inn
 			}
 			const root = await contained(paths.dataDir, "cheat-sheet-web");
 			if (!id && method === "POST") {
+				const body = await actionBody(req);
 				const newId = randomUUID();
 				const dir = await contained(root, newId);
+				const files = body.files;
+				if (files === undefined) {
+					await mkdir(await contained(dir, "uploads"), { recursive: true, mode: 0o700 });
+					json(res, 201, { id: newId });
+					return true;
+				}
+				if (!Array.isArray(files) || files.length < 1 || files.length > sourceLimits.count
+					|| files.some((file) => !validUploadName(file?.name) || !Number.isSafeInteger(file.size)
+						|| file.size < 1 || file.size > sourceLimits.bytes)) {
+					throw new HttpError(422, "请选择有效的学习资料");
+				}
+				const settings = sourceSettings(body);
 				await mkdir(await contained(dir, "uploads"), { recursive: true, mode: 0o700 });
-				json(res, 201, { id: newId });
+				const workflow = await openWorkflow(dir);
+				await workflow.dispatch({ action: "prepareUploads", name: body.name, course: body.course, scope: body.requirements ?? "",
+					settings, uploadSizes: files.map(({ size }) => size),
+					selections: files.map(({ name }) => ({ path: `${randomUUID()}-${name}`, kind: "upload", exam: false })) });
+				json(res, 201, { id: newId, record: await snapshot(workflow, await contained(dir, "review.json"), false) });
 				return true;
 			}
 			if (!id || !uuid.test(id)) throw new HttpError(404, "制作记录不存在");
@@ -159,19 +225,7 @@ export function createCheatSheetRoutes(paths: RuntimePaths, getConfig: () => Inn
 			const sessionFile = await contained(dir, "review.json");
 			let record = records.get(id);
 			if (!record) {
-				const workflow = new CheatSheetWorkflow(dir, paths.workspaceDir, {
-					generate: async (prompt, onText) => (await makeContentModel(paths.configDir, dir, getConfig()))(prompt, onText),
-					evidence: async (request) => {
-						const memory = getConfig().memory;
-						const l1 = memory?.l1Enabled !== false;
-						const l2 = memory?.l2Enabled !== false;
-						if (!l1 && !l2) return { learning: [], wiki: [] };
-						return worker<EvidenceResult>({ action: "evidence", path: paths.dataDir, data: { ...request, l1, l2 } });
-					},
-					print: (content, settings, size) => printPdf(process.env.CHEAT_SHEET_CHROME
-						|| (process.platform === "darwin" ? macChrome : "chromium"), content, settings, size, { checkOverflow: true, annotateInvalidMath: true }),
-				}, true);
-				record = { workflow: workflow.initialize().then(() => workflow), users: 0, writing: false };
+				record = { workflow: openWorkflow(dir), users: 0, writing: false };
 				records.set(id, record);
 			}
 			record.users++;
@@ -200,12 +254,25 @@ export function createCheatSheetRoutes(paths: RuntimePaths, getConfig: () => Inn
 				record.writing = writer = true;
 				if (action === "upload") {
 					if (workflow.view().draft) throw new HttpError(409, "草稿已生成，请新建制作任务来更换资料");
-					json(res, 201, { file: await uploadSource(req, dir, url.searchParams.get("name") ?? "") });
+					const name = url.searchParams.get("name") ?? "";
+					const slotId = url.searchParams.get("slot");
+					const uploads = await workflow.uploads();
+					if (!uploads && slotId === null) {
+						json(res, 201, { file: await uploadSource(req, dir, name) });
+						return true;
+					}
+					const slot = uploads?.find(({ slot }) => String(slot) === slotId);
+					if (!slot || slot.name !== name) throw new HttpError(409, "文件与当前待上传记录不一致");
+					if (slot.received) req.resume();
+					const file = slot.received ? slot.path : await uploadSource(req, dir, name, slot);
+					json(res, slot.received ? 200 : 201, { file });
+					if (uploads?.every((entry) => entry === slot || entry.received)) {
+						// Keep the existing record writer until generation finishes, even if the browser reloads.
+						await workflow.dispatch({ action: "generate" }).catch((error) => { publicError(error); });
+					}
 					return true;
 				}
-				const data = await readBody(req, { maxBytes: 96 * 1024 });
-				if (!data || typeof data !== "object" || Array.isArray(data)) throw new HttpError(400, "操作格式无效");
-				const body = data as Partial<Paper & SheetLayout> & Record<string, unknown>;
+				const body = await actionBody(req);
 				const view = workflow.view();
 				switch (action) {
 					case "read":
@@ -215,16 +282,14 @@ export function createCheatSheetRoutes(paths: RuntimePaths, getConfig: () => Inn
 							await workflow.dispatch({ action });
 							break;
 						}
-						if (!isPaper(body) || (body.targetPages !== undefined && body.targetPages !== targetPages(body))) {
-							throw new HttpError(422, "请选择有效的纸型、纸张张数和打印方式");
-						}
-						if ((body.orientation !== undefined && body.orientation !== "portrait" && body.orientation !== "landscape")
-							|| !Array.isArray(body.files) || body.files.some((file) => typeof file !== "string"
+						if (await workflow.uploads()) throw new HttpError(409, "请先完成当前任务的上传");
+						const settings = sourceSettings(body);
+						if (!Array.isArray(body.files) || body.files.some((file) => typeof file !== "string"
 							|| file !== basename(file) || !uuid.test(file.slice(0, 36)) || file[36] !== "-")) {
 							throw new HttpError(422, "请选择本次上传的学习资料");
 						}
 						await workflow.dispatch({ action, name: body.name, course: body.course, scope: body.requirements ?? "",
-							settings: printSettings(body, { ...defaultLayout, orientation: body.orientation ?? defaultLayout.orientation }),
+							settings,
 							selections: body.files.map((path) => ({ path, kind: "upload", exam: false })) });
 						break;
 					}
