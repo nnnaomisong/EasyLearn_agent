@@ -4,6 +4,7 @@ import { apiFetch, streamSSE } from "./client.js";
 
 export type SheetRecord = {
 	name?: string;
+	course?: string;
 	files: string[];
 	requirements: string;
 	revision: number;
@@ -11,6 +12,7 @@ export type SheetRecord = {
 	layout: SheetLayout;
 	limit: number;
 	working: boolean;
+	phase?: "read" | "model" | "print";
 	gaps: string[];
 	sourceCount: number;
 	error?: string;
@@ -22,6 +24,8 @@ export type SheetRecord = {
 		blocked: boolean;
 		clarification: string;
 		readingNotes?: string;
+		learningTopics?: string[];
+		wikiReferences?: Array<{ title: string; locations: string[] }>;
 		conflicts: Array<{
 			title: string;
 			reason: string;
@@ -30,7 +34,7 @@ export type SheetRecord = {
 			possible?: { issue: string; locations: string[]; candidates: Array<{ claim: string; condition?: string; where?: string }> };
 		}>;
 	};
-	preview?: { version: string; draftVersion: string; sizes: Array<{ width: number; height: number }>; valid: boolean };
+	preview?: { version: string; draftVersion: string; sizes: Array<{ width: number; height: number }>; valid: boolean; staleLayout?: boolean };
 	confirmed?: string;
 };
 

@@ -8,6 +8,63 @@ import { createDefaultProfile } from "../memory/learner/types.js";
 import { collectCheatEvidence } from "./evidence.js";
 
 describe("Cheat Sheet memory inputs", () => {
+	it("matches each source section independently and renumbers Wiki excerpts across courses and layers", async () => {
+		const data = await mkdtemp(resolve(tmpdir(), "inno-cheat-match-test-"));
+		try {
+			const profile = createDefaultProfile();
+			for (const [domain, concept_name, concept_id] of [
+				["数据结构", "AVL 左右双旋", "avl"], ["数据结构", "平衡因子", "balance"],
+				["数据结构", "排序", "ds-sort"], ["数据库", "事务隔离", "txn"], ["数据库", "排序", "db-sort"],
+			]) {
+				profile.knowledge_states.push({
+					domain, concept_name, concept_id, mastery: 0.2, confidence: 0.8, stability: 0.2,
+					evidence_ids: [], diagnosis: "", next_actions: [],
+				});
+				appendJsonl(resolve(data, "learner/events.jsonl"), createLearningEvidenceEvent(profile.learner_id, {
+					concept_id, kind: "self_report", result: "partial", evaluator: "self", evaluator_confidence: 0.4,
+				}));
+			}
+			writeJson(resolve(data, "learner/profile.json"), profile);
+			for (const [id, course, text] of [
+				["ds", "数据结构", "AVL 左右双旋的第一步是左旋。\n\n## 排序\n排序的课外资料"],
+				["db", "数据库", "事务隔离控制并发可见性。"],
+			]) {
+				appendJsonl(resolve(data, "l2/manifest.jsonl"), {
+					id, status: "indexed", source: { origin: "user_upload" }, tags: [course], wikiPages: [`wiki/${id}.md`],
+				});
+				writeText(resolve(data, `l2/wiki/${id}.md`), `---\nsource_ids: [${id}]\n---\n${text}`);
+			}
+			const sharedPage = "排序\n把元素按指定顺序排列\n数据结构\nAVL 左右双旋\n根据平衡因子选择旋转";
+			const contexts = [
+				{ title: "排序", pages: [{ text: sharedPage, peers: ["AVL 左右双旋"] }] },
+				{ title: "AVL 左右双旋", pages: [{ text: sharedPage, peers: ["排序"] }] },
+				{ title: "事务隔离", pages: [{ text: "数据库 · 第三章\n事务隔离和并发可见性", peers: [] }] },
+			];
+			const request = { course: "", topics: contexts.map(({ title }) => title), contexts, l1: true, l2: true };
+			const matched = await collectCheatEvidence(data, request);
+			expect(matched.learning.map(({ topic }) => topic)).toEqual(["AVL 左右双旋", "事务隔离"]);
+			expect(matched.wiki).toMatchObject([
+				{ id: "W1", topics: ["AVL 左右双旋"], sourceIds: ["ds"] },
+				{ id: "W2", topics: ["事务隔离"], sourceIds: ["db"] },
+			]);
+			expect(matched.wiki[0].text).not.toContain("排序");
+			expect((await collectCheatEvidence(data, { ...request, l1: false })).learning).toEqual([]);
+			expect((await collectCheatEvidence(data, { ...request, l2: false })).wiki).toEqual([]);
+			expect((await collectCheatEvidence(data, { ...request, course: "数据库" })).learning.map(({ topic }) => topic)).toEqual(["事务隔离"]);
+			expect(await collectCheatEvidence(data, { ...request, l1: false, l2: false })).toEqual({ learning: [], wiki: [] });
+			expect(await collectCheatEvidence(resolve(data, "empty"), request)).toEqual({ learning: [], wiki: [] });
+
+			const infer = async (text: string) => collectCheatEvidence(data, {
+				...request, topics: ["AVL 左右双旋"], contexts: [{ title: "AVL 左右双旋", pages: [{ text, peers: [] }] }],
+			});
+			expect((await infer("AVL 左右双旋按平衡因子区分步骤")).learning).toHaveLength(1);
+			expect(await infer("AVL 左右双旋")).toEqual({ learning: [], wiki: [] });
+			expect(await infer("数据结构与数据库都涉及 AVL 左右双旋")).toEqual({ learning: [], wiki: [] });
+		} finally {
+			await rm(data, { recursive: true, force: true });
+		}
+	});
+
 	it("uses a matched self-report and Wiki backed exclusively by same-course uploads", async () => {
 		const data = await mkdtemp(resolve(tmpdir(), "inno-cheat-memory-test-"));
 		try {

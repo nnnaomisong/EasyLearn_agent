@@ -3,10 +3,11 @@ import { mkdir, open, stat, unlink } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import type { InnoConfig } from "../../config.js";
+import type { EvidenceResult } from "../../cheat-sheet/evidence.js";
 import { CheatSheetError, makeContentModel } from "../../cheat-sheet/model.js";
 import { printPdf, type PrintSettings } from "../../cheat-sheet/print.js";
 import { readReviewMessages, reviewTurn } from "../../cheat-sheet/review-agent.js";
-import { CheatSheetWorkflow, supportsSource } from "../../cheat-sheet/workflow.js";
+import { CheatSheetWorkflow, supportsSource, worker } from "../../cheat-sheet/workflow.js";
 import { logger } from "../../logger.js";
 import type { RuntimePaths } from "../../runtime.js";
 import { defaultLayout, isLayout, isPaper, sourceLimits, targetPages, type Paper, type SheetLayout } from "../../shared/cheat-sheet.js";
@@ -101,22 +102,31 @@ export function createCheatSheetRoutes(paths: RuntimePaths, getConfig: () => Inn
 
 	async function snapshot(workflow: CheatSheetWorkflow, file: string, working: boolean) {
 		const view = workflow.view();
-		const { settings, selections, name, scope } = view.inputs;
+		const { settings, selections, name, course, scope } = view.inputs;
 		const draft = view.draft;
+		const wikiSources = new Map(view.wikiSources.map(({ id, where }) => [id, where]));
 		return {
-			name, requirements: scope, files: selections.map(({ name }) => name), revision: view.revision,
+			name, course, requirements: scope, files: selections.map(({ name }) => name), revision: view.revision,
 			paper: { paperSize: settings.paper, sheetCount: settings.sheets, printMode: settings.duplex ? "double" : "single" },
 			layout: {
 				orientation: settings.landscape ? "landscape" : "portrait",
 				columns: settings.columns || defaultLayout.columns, fontSize: view.webFontSize ?? defaultLayout.fontSize,
 			},
-			limit: view.limit, working, gaps: view.gaps, sourceCount: view.sourceCount, error: view.error?.message, generation: view.generation,
+			limit: view.limit, working, phase: view.busy, gaps: view.gaps, sourceCount: view.sourceCount, error: view.error?.message, generation: view.generation,
 			draft: draft && {
 				version: draft.version, markdown: await workflow.savedMarkdown(draft.version),
 				blocked: view.blocked, clarification: draft.clarification, readingNotes: draft.readingNotes,
+				learningTopics: draft.learningTopics,
+				wikiReferences: draft.topics.flatMap(({ title, sources }) => {
+					const locations = sources.flatMap((id) => wikiSources.get(id) ?? []);
+					return locations.length ? [{ title, locations }] : [];
+				}),
 				conflicts: draft.conflicts.map(({ title, reason, options, selected, possible }) => ({ title, reason, options, selected, possible })),
 			},
-			preview: view.current ? view.preview : undefined,
+			preview: view.previewForDraft && view.preview ? { ...view.preview,
+				staleLayout: JSON.stringify(view.preview.settings) !== JSON.stringify(settings)
+					|| view.preview.fontSize !== (view.webFontSize ?? defaultLayout.fontSize),
+			} : undefined,
 			confirmed: view.current ? view.confirmed : undefined,
 			messages: await readReviewMessages(file),
 		};
@@ -151,6 +161,13 @@ export function createCheatSheetRoutes(paths: RuntimePaths, getConfig: () => Inn
 			if (!record) {
 				const workflow = new CheatSheetWorkflow(dir, paths.workspaceDir, {
 					generate: async (prompt, onText) => (await makeContentModel(paths.configDir, dir, getConfig()))(prompt, onText),
+					evidence: async (request) => {
+						const memory = getConfig().memory;
+						const l1 = memory?.l1Enabled !== false;
+						const l2 = memory?.l2Enabled !== false;
+						if (!l1 && !l2) return { learning: [], wiki: [] };
+						return worker<EvidenceResult>({ action: "evidence", path: paths.dataDir, data: { ...request, l1, l2 } });
+					},
 					print: (content, settings, size) => printPdf(process.env.CHEAT_SHEET_CHROME
 						|| (process.platform === "darwin" ? macChrome : "chromium"), content, settings, size, { checkOverflow: true, annotateInvalidMath: true }),
 				}, true);
@@ -191,33 +208,37 @@ export function createCheatSheetRoutes(paths: RuntimePaths, getConfig: () => Inn
 				const body = data as Partial<Paper & SheetLayout> & Record<string, unknown>;
 				const view = workflow.view();
 				switch (action) {
-					case "read": {
+					case "read":
+					case "generate": {
 						if (view.draft) throw new HttpError(409, "草稿已生成，请新建制作任务来更换资料");
+						if (action === "generate" && body.files === undefined) {
+							await workflow.dispatch({ action });
+							break;
+						}
 						if (!isPaper(body) || (body.targetPages !== undefined && body.targetPages !== targetPages(body))) {
 							throw new HttpError(422, "请选择有效的纸型、纸张张数和打印方式");
 						}
-						if (!Array.isArray(body.files) || body.files.some((file) => typeof file !== "string"
+						if ((body.orientation !== undefined && body.orientation !== "portrait" && body.orientation !== "landscape")
+							|| !Array.isArray(body.files) || body.files.some((file) => typeof file !== "string"
 							|| file !== basename(file) || !uuid.test(file.slice(0, 36)) || file[36] !== "-")) {
 							throw new HttpError(422, "请选择本次上传的学习资料");
 						}
-						await workflow.dispatch({ action, name: body.name, scope: body.requirements ?? "",
-							settings: printSettings(body, defaultLayout),
+						await workflow.dispatch({ action, name: body.name, course: body.course, scope: body.requirements ?? "",
+							settings: printSettings(body, { ...defaultLayout, orientation: body.orientation ?? defaultLayout.orientation }),
 							selections: body.files.map((path) => ({ path, kind: "upload", exam: false })) });
 						break;
 					}
-					case "generate":
-						await workflow.dispatch({ action, acceptGaps: body.acceptGaps });
-						break;
 					case "conflict":
 						await workflow.dispatch({ ...body, action: "chooseConflict" });
 						break;
 					case "layout": {
 						if (!isLayout(body)) throw new HttpError(422, "请选择有效的方向、栏数和字号");
+						const changesPaper = body.paperSize !== undefined || body.sheetCount !== undefined || body.printMode !== undefined;
+						if (changesPaper && !isPaper(body)) throw new HttpError(422, "请选择有效的纸型、纸张张数和打印方式");
 						await workflow.dispatch({ action, version: body.version, fontSize: body.fontSize, settings: {
-							...view.inputs.settings, landscape: body.orientation === "landscape", columns: body.columns,
+							...view.inputs.settings, ...(isPaper(body) && printSettings(body, body)),
+							landscape: body.orientation === "landscape", columns: body.columns,
 						} });
-						const preview = workflow.view().preview;
-						if (preview?.valid) await workflow.dispatch({ action: "confirm", version: preview.version });
 						break;
 					}
 					case "review": {

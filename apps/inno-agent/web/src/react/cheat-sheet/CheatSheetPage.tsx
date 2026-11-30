@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import {
-	columnCounts, defaultPaper, fontRange, maxColumnsForWidth, orientations, printModes,
+	columnCounts, defaultLayout, defaultPaper, fontRange, maxColumnsForWidth, orientations, printModes,
 	sheetCounts, sourceLimits, targetPages, webPapers, type Paper, type SheetLayout,
 } from "../../../../src/shared/cheat-sheet.js";
 import {
@@ -56,18 +56,46 @@ function Notice({ children }: { children?: string }) {
 }
 
 type PreparedSheet = { id: string; record: SheetRecord };
+type GenerationInputs = Paper & { name: string; course: string; requirements: string; files: string[]; orientation: SheetLayout["orientation"] };
 
-function startGeneration({ id, record }: PreparedSheet) {
-	return sheetAction(id, "generate", { acceptGaps: Boolean(record.gaps.length) }).then(
-		(saved) => ({ record: saved }), (failure: unknown) => ({ error: errorText(failure) }),
-	);
+async function startGeneration(id: string, inputs?: GenerationInputs) {
+	try {
+		return { record: await sheetAction(id, "generate", inputs ?? {}) };
+	} catch (failure) {
+		const record = await getSheet(id).catch(() => undefined);
+		return { record, error: errorText(failure) };
+	}
 }
 
 type PendingGeneration = PreparedSheet & { result: ReturnType<typeof startGeneration> };
 
-function CreateSheet({ initial, onGenerate }: { initial?: PreparedSheet; onGenerate: (prepared: PreparedSheet) => void }) {
+function PaperControls({ paper, onChange }: { paper: Paper; onChange: (paper: Paper) => void }) {
+	return <>
+		<div className="grid gap-2 text-sm">
+			<span>纸张类型</span>
+			<SegmentedControl ariaLabel="纸张类型" value={paper.paperSize} items={paperNames.map((value) => ({ value, label: value }))}
+				onValueChange={(paperSize) => onChange({ ...paper, paperSize })} />
+		</div>
+		<div className="grid gap-2 text-sm">
+			<span>纸张张数</span>
+			<SegmentedControl ariaLabel="纸张张数" value={String(paper.sheetCount)} items={sheetCounts.map((n) => ({ value: String(n), label: `${n} 张` }))}
+				onValueChange={(value) => onChange({ ...paper, sheetCount: Number(value) as Paper["sheetCount"] })} />
+		</div>
+		<div className="grid gap-2 text-sm">
+			<span>打印方式</span>
+			<SegmentedControl ariaLabel="打印方式" value={paper.printMode}
+				items={printModes.map((value) => ({ value, label: value === "single" ? "单面" : "双面" }))}
+				onValueChange={(printMode) => onChange({ ...paper, printMode })} />
+			<p className="text-[var(--inno-text-muted)]">{summary(paper)}</p>
+		</div>
+	</>;
+}
+
+function CreateSheet({ initial, onGenerate }: { initial?: PreparedSheet; onGenerate: (prepared: PreparedSheet, inputs?: GenerationInputs) => void }) {
 	const [name, setName] = useState(initial?.record.name ?? "");
+	const [course, setCourse] = useState(initial?.record.course ?? "");
 	const [paper, setPaper] = useState<Paper>(initial?.record.paper ?? defaultPaper);
+	const [orientation, setOrientation] = useState(initial?.record.layout.orientation ?? defaultLayout.orientation);
 	const [files, setFiles] = useState<File[]>([]);
 	const [requirements, setRequirements] = useState(initial?.record.requirements ?? "");
 	const [ready, setReady] = useState(initial);
@@ -89,8 +117,7 @@ function CreateSheet({ initial, onGenerate }: { initial?: PreparedSheet; onGener
 		if (busy || invalidSelection) return;
 		setError("");
 		try {
-			let prepared = ready;
-			if (!prepared) {
+			if (!ready) {
 				if (!name.trim() || !files.length) throw new Error("请输入名称并选择至少一份资料");
 				setWorking("正在准备上传…");
 				const { id } = await newSheet();
@@ -99,13 +126,13 @@ function CreateSheet({ initial, onGenerate }: { initial?: PreparedSheet; onGener
 					setWorking(`正在上传资料（${index + 1}/${files.length}）…`);
 					uploaded.push((await uploadSheetSource(id, file)).file);
 				}
-				setWorking("正在读取资料…");
-				const record = await sheetAction(id, "read", { ...paper, name: name.trim(), files: uploaded, requirements });
-				prepared = { id, record };
-				setReady(prepared);
-				if (!record.sourceCount) return;
+				const inputs = { ...paper, name: name.trim(), course: course.trim(), orientation, files: uploaded, requirements };
+				if (active.current) onGenerate({ id, record: { name: inputs.name, course: inputs.course,
+					files: files.map((file) => file.name), requirements, paper, layout: { ...defaultLayout, orientation },
+					limit: targetPages(paper), revision: 0, gaps: [], sourceCount: 0, messages: [], working: true, phase: "read" } }, inputs);
+			} else if (active.current) {
+				onGenerate(ready);
 			}
-			if (active.current) onGenerate(prepared);
 		} catch (failure) {
 			setError(errorText(failure));
 		} finally {
@@ -119,6 +146,12 @@ function CreateSheet({ initial, onGenerate }: { initial?: PreparedSheet; onGener
 				<label className="grid gap-2 text-sm">Cheat Sheet 名称
 					<Input required maxLength={120} placeholder="请输入 Cheat Sheet 名称" value={name} onChange={(event) => { setName(event.target.value); setReady(undefined); }} />
 				</label>
+				<div className="grid gap-2 text-sm">
+					<label htmlFor="sheet-course">课程（选填）</label>
+					<Input id="sheet-course" maxLength={120} placeholder="例如：数据结构" value={course} aria-describedby="sheet-course-hint"
+						onChange={(event) => { setCourse(event.target.value); setReady(undefined); }} />
+					<p id="sheet-course-hint" className="text-[var(--inno-text-muted)]">留空时按课件考点自动匹配。填写课程可限定学情和 Wiki 的匹配范围。</p>
+				</div>
 				<div className="grid gap-2 text-sm">
 					<span>文件</span>
 					<input ref={fileInput} type="file" multiple accept={sourceLimits.extensions.join(",")} hidden
@@ -155,22 +188,12 @@ function CreateSheet({ initial, onGenerate }: { initial?: PreparedSheet; onGener
 						<p className="break-words text-[var(--inno-text-muted)]">{ready.record.files.join("、")}</p>
 					) : null}
 				</div>
+				<PaperControls paper={paper} onChange={(value) => { setPaper(value); setReady(undefined); }} />
 				<div className="grid gap-2 text-sm">
-					<span>纸张类型</span>
-					<SegmentedControl ariaLabel="纸张类型" value={paper.paperSize} items={paperNames.map((value) => ({ value, label: value }))}
-						onValueChange={(paperSize) => { setPaper({ ...paper, paperSize }); setReady(undefined); }} />
-				</div>
-				<div className="grid gap-2 text-sm">
-					<span>纸张张数</span>
-					<SegmentedControl ariaLabel="纸张张数" value={String(paper.sheetCount)} items={sheetCounts.map((n) => ({ value: String(n), label: `${n} 张` }))}
-						onValueChange={(value) => { setPaper({ ...paper, sheetCount: Number(value) as Paper["sheetCount"] }); setReady(undefined); }} />
-				</div>
-				<div className="grid gap-2 text-sm">
-					<span>打印方式</span>
-					<SegmentedControl ariaLabel="打印方式" value={paper.printMode}
-						items={printModes.map((value) => ({ value, label: value === "single" ? "单面" : "双面" }))}
-						onValueChange={(printMode) => { setPaper({ ...paper, printMode }); setReady(undefined); }} />
-					<p className="text-[var(--inno-text-muted)]">{summary(paper)}</p>
+					<span>纸张方向</span>
+					<SegmentedControl ariaLabel="纸张方向" value={orientation}
+						items={orientations.map((value) => ({ value, label: value === "portrait" ? "纵向" : "横向" }))}
+						onValueChange={(value) => { setOrientation(value); setReady(undefined); }} />
 				</div>
 				<label className="grid gap-2 text-sm">其他要求（选填）
 					<Textarea rows={4} maxLength={12000} placeholder="请输入其他生成要求" value={requirements}
@@ -181,7 +204,7 @@ function CreateSheet({ initial, onGenerate }: { initial?: PreparedSheet; onGener
 				</ul>}
 				<div>
 					<Button variant="primary" type="submit" disabled={!hasFiles || invalidSelection || (Boolean(ready) && !ready?.record.sourceCount)}>
-						{ready?.record.gaps.length ? "按已读资料生成" : "生成 Cheat Sheet"}
+						生成 Cheat Sheet
 					</Button>
 				</div>
 			</fieldset>
@@ -192,6 +215,33 @@ function CreateSheet({ initial, onGenerate }: { initial?: PreparedSheet; onGener
 }
 
 type RecordProps = { id: string; record: SheetRecord; onRecord: (record: SheetRecord) => void };
+
+function DownloadPdf({ id, name, version, disabled }: { id: string; name?: string; version?: string; disabled: boolean }) {
+	const [running, setRunning] = useState(false);
+	const [error, setError] = useState("");
+
+	async function download() {
+		if (!version || running) return;
+		setRunning(true);
+		setError("");
+		try {
+			const response = await fetch(sheetPdf(id, version, true));
+			if (!response.ok) throw new Error((await response.json()).error || "PDF 导出失败");
+			const url = URL.createObjectURL(await response.blob());
+			const anchor = document.createElement("a");
+			anchor.href = url;
+			anchor.download = `${name || "cheat-sheet"}.pdf`;
+			anchor.click();
+			setTimeout(() => URL.revokeObjectURL(url), 1000);
+		} catch (failure) { setError(errorText(failure)); }
+		finally { setRunning(false); }
+	}
+
+	return <div>
+		<Button variant="primary" disabled={disabled || running || !version} onClick={() => void download()}>导出 PDF</Button>
+		<Notice>{error}</Notice>
+	</div>;
+}
 
 function ReviewSheet({ id, record, onRecord }: RecordProps) {
 	const [input, setInput] = useState("");
@@ -262,26 +312,14 @@ function ReviewSheet({ id, record, onRecord }: RecordProps) {
 		finally { setRunning(false); }
 	}
 
-	async function confirm() {
-		setRunning(true);
-		try {
-			const fresh = await getSheet(id);
-			onRecord(fresh);
-			if (fresh.draft?.version !== draft.version || fresh.draft.blocked || fresh.working) {
-				throw new Error("当前草稿有更新或仍待审阅，请确认最新内容");
-			}
-			openStage(id, "layout");
-		} catch (failure) { setError(errorText(failure)); }
-		finally { setRunning(false); }
-	}
-
 	return (
 		<section className="sheet-stage">
 			<header className="sheet-header">
 				<div><h2 className="break-words font-medium">{record.name}</h2><p className="text-sm text-[var(--inno-text-muted)]">{summary(record.paper)}</p></div>
 				<div className="flex flex-wrap gap-2">
 					<Button variant="secondary" onClick={() => openStage()}>新建</Button>
-					<Button variant="primary" disabled={busy || draft.blocked || !draft.markdown} onClick={() => void confirm()}>确认内容，进入排版</Button>
+					<Button variant="secondary" disabled={busy} onClick={() => openStage(id, "layout")}>排版与 PDF 预览</Button>
+					{record.confirmed && <DownloadPdf id={id} name={record.name} version={record.confirmed} disabled={busy} />}
 				</div>
 			</header>
 			<div className="sheet-review">
@@ -303,10 +341,17 @@ function ReviewSheet({ id, record, onRecord }: RecordProps) {
 				<section className="sheet-markdown">
 					<header className="sheet-panel-title flex flex-wrap justify-between gap-2">
 						<h3>Markdown 预览</h3>
-						<span role="status" className="text-[var(--inno-text-muted)]">{status || (busy ? "正在更新…" : "已保存")}</span>
+						<span role="status" className="text-[var(--inno-text-muted)]">{record.phase === "print" ? "Markdown 已保存，正在排版并验页…"
+							: status || (busy ? "正在更新…" : "已保存")}</span>
 					</header>
 					<div className="sheet-content">
 						<Notice>{record.error}</Notice>
+						{(Boolean(draft.learningTopics?.length) || Boolean(draft.wikiReferences?.length)) && (
+							<div className="mb-4 space-y-1 text-sm text-[var(--inno-text-muted)]">
+								{Boolean(draft.learningTopics?.length) && <p>参考学情调整了以下主题的详略：{draft.learningTopics?.join("、")}</p>}
+								{draft.wikiReferences?.map(({ title, locations }, index) => <p key={index}>Wiki 补充出处 · {title} · {locations.join("、")}</p>)}
+							</div>
+						)}
 						{draft.conflicts.map((conflict, index) => <div className="mb-4 space-y-2 text-sm" key={index}>
 							<strong>{conflict.possible ? "可能冲突 · " : ""}{conflict.title}</strong>
 							<p>{conflict.reason}</p>
@@ -344,13 +389,16 @@ function LayoutSheet({ id, record, onRecord, layout, setLayout }: RecordProps & 
 }) {
 	const [running, setRunning] = useState(false);
 	const [error, setError] = useState("");
+	const [paperOverride, setPaperOverride] = useState<Paper>();
+	const paper = paperOverride ?? record.paper;
 	const draft = record.draft!;
 	const limit = record.limit;
-	const [width, height] = webPapers[record.paper.paperSize];
+	const [width, height] = webPapers[paper.paperSize];
 	const maxColumns = maxColumnsForWidth(layout.orientation === "portrait" ? width : height);
 	const sameLayout = layout.orientation === record.layout.orientation && layout.columns === record.layout.columns
-		&& layout.fontSize === record.layout.fontSize;
-	const preview = sameLayout && !error ? record.preview : undefined;
+		&& layout.fontSize === record.layout.fontSize && paper.paperSize === record.paper.paperSize
+		&& paper.sheetCount === record.paper.sheetCount && paper.printMode === record.paper.printMode;
+	const preview = sameLayout ? record.preview : undefined;
 	const extra = (preview?.sizes.length ?? 0) - limit;
 	const busy = running || record.working;
 
@@ -358,23 +406,13 @@ function LayoutSheet({ id, record, onRecord, layout, setLayout }: RecordProps & 
 		if (busy || draft.blocked || layout.columns > maxColumns) return;
 		setRunning(true);
 		setError("");
-		try { onRecord(await sheetAction(id, "layout", { ...layout, version: draft.version })); }
-		catch (failure) { setError(errorText(failure)); }
-		finally { setRunning(false); }
-	}
-
-	async function download(version: string) {
-		setRunning(true);
 		try {
-			const response = await fetch(sheetPdf(id, version, true));
-			if (!response.ok) throw new Error((await response.json()).error || "PDF 导出失败");
-			const url = URL.createObjectURL(await response.blob());
-			const anchor = document.createElement("a");
-			anchor.href = url;
-			anchor.download = `${record.name || "cheat-sheet"}.pdf`;
-			anchor.click();
-			setTimeout(() => URL.revokeObjectURL(url), 1000);
-		} catch (failure) { setError(errorText(failure)); }
+			const fresh = await sheetAction(id, "layout", { ...paper, ...layout, version: draft.version });
+			onRecord(fresh);
+			setLayout(fresh.layout);
+			setPaperOverride(undefined);
+		}
+		catch (failure) { setError(errorText(failure)); }
 		finally { setRunning(false); }
 	}
 
@@ -385,12 +423,12 @@ function LayoutSheet({ id, record, onRecord, layout, setLayout }: RecordProps & 
 					<Button variant="secondary" onClick={() => openStage(id)}>返回内容审阅</Button>
 					<h2 className="break-words font-medium">{record.name} · 排版预览</h2>
 				</div>
-				<Button variant="primary" disabled={busy || !preview?.valid || preview.version !== record.confirmed}
-					onClick={() => preview && void download(preview.version)}>导出 PDF</Button>
+				{preview?.valid && preview.version === record.confirmed
+					&& <DownloadPdf id={id} name={record.name} version={preview.version} disabled={busy} />}
 			</header>
 			<div className="sheet-layout">
 				<fieldset className="sheet-controls" disabled={busy}>
-					<p className="text-sm text-[var(--inno-text-muted)]">{summary(record.paper)}</p>
+					<PaperControls paper={paper} onChange={setPaperOverride} />
 					<div className="grid gap-2 text-sm">
 						<span>纸张方向</span>
 						<SegmentedControl ariaLabel="纸张方向" value={layout.orientation}
@@ -419,7 +457,7 @@ function LayoutSheet({ id, record, onRecord, layout, setLayout }: RecordProps & 
 					{preview && <p role="status" className={extra > 0 ? "text-sm text-[var(--inno-warning)]" : "text-sm"}>
 						实际 {preview.sizes.length} 页 · 目标最多 {limit} 页{extra > 0 ? ` · 超出 ${extra} 页` : ""}
 					</p>}
-					{preview && !preview.valid && extra <= 0 && <Notice>PDF 页面尺寸校验未通过</Notice>}
+					{preview?.staleLayout && <p className="text-sm text-[var(--inno-text-muted)]">当前显示上一次排版的预览。</p>}
 					<Notice>{error || record.error || (draft.blocked ? "请返回审阅并处理当前草稿" : "")}</Notice>
 				</fieldset>
 				<div className="sheet-proof">
@@ -438,7 +476,8 @@ function GeneratingSheet({ record, running, error, onRetry }: {
 }) {
 	const progress = record.generation;
 	const markdown = progress && progress.phase !== "excerpt" ? progress.markdown : "";
-	const status = progress?.phase === "excerpt" ? `已摘录 ${progress.completed}/${progress.total} 批资料`
+	const status = record.phase === "read" ? "正在读取资料…"
+		: progress?.phase === "excerpt" ? `已摘录 ${progress.completed}/${progress.total} 批资料`
 		: progress?.phase === "check" ? "正在核对出处并保存…" : "正在生成 Markdown 初稿…";
 	return <section className="sheet-stage">
 		<header className="sheet-header">
@@ -470,7 +509,7 @@ function GeneratingSheet({ record, running, error, onRetry }: {
 }
 
 function SavedSheet({ id, stage, initial, onGenerate }: {
-	id: string; stage: string; initial?: PendingGeneration; onGenerate: (prepared: PreparedSheet) => void;
+	id: string; stage: string; initial?: PendingGeneration; onGenerate: (prepared: PreparedSheet, inputs?: GenerationInputs) => void;
 }) {
 	const [record, setRecord] = useState<SheetRecord | undefined>(initial?.record);
 	const [request, setRequest] = useState<PendingGeneration["result"] | undefined>(initial?.result);
@@ -498,8 +537,8 @@ function SavedSheet({ id, stage, initial, onGenerate }: {
 		let active = true;
 		void request.then((result) => {
 			if (!active) return;
-			if ("record" in result) receive(result.record);
-			else setGenerationError(result.error);
+			if (result.record) receive(result.record);
+			if (result.error) setGenerationError(result.error);
 			setRequest(undefined);
 		});
 		return () => { active = false; };
@@ -526,11 +565,13 @@ function SavedSheet({ id, stage, initial, onGenerate }: {
 		<Button variant="secondary" onClick={() => openStage()}>新建</Button></div>;
 	if (!record) return <div className="p-5" role="status"><Spinner size={18} />正在读取制作记录…</div>;
 	if (!record.draft) {
-		if (!record.sourceCount && !generating) return <CreateSheet initial={{ id, record }} onGenerate={onGenerate} />;
+		if (!record.sourceCount && !generating && record.phase !== "read" && record.gaps.length > 0) {
+			return <CreateSheet initial={{ id, record }} onGenerate={onGenerate} />;
+		}
 		return <GeneratingSheet record={record} running={generating} error={generationError || (generating ? "" : record.error ?? "")}
 			onRetry={() => {
 				setGenerationError("");
-				setRequest(startGeneration({ id, record }));
+				setRequest(startGeneration(id));
 			}} />;
 	}
 	return stage === "layout"
@@ -551,8 +592,8 @@ export default function CheatSheetPage() {
 			window.removeEventListener(NAVIGATION_HISTORY_CHANGE_EVENT, update);
 		};
 	}, []);
-	function generate(prepared: PreparedSheet) {
-		setPending({ ...prepared, result: startGeneration(prepared) });
+	function generate(prepared: PreparedSheet, inputs?: GenerationInputs) {
+		setPending({ ...prepared, result: startGeneration(prepared.id, inputs) });
 		openStage(prepared.id);
 	}
 	return location.id ? <SavedSheet key={location.id} id={location.id} stage={location.stage}
