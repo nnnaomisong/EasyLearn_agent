@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 
 import { BookOpen, File, Folder, LoaderCircle, MessageSquareText, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { SearchCategory, SearchResponse, SearchResult, SearchResultCategory } from "../../../src/shared/search.js";
-import { searchInnoAgent } from "../api/search.js";
+import { searchEasyLearnAgent } from "../api/search.js";
 import { Button, Dialog, getTabTriggerId, IconButton, Input, MenuOption, TabPanel, Tabs } from "./ui/index.js";
 
 const SEARCH_CATEGORIES: SearchCategory[] = ["all", "conversation", "workspace", "file", "knowledge"];
@@ -40,7 +40,7 @@ function useSearchResults(query: string, category: SearchCategory) {
 		const controller = new AbortController();
 		request.current = controller;
 		const timer = window.setTimeout(() => {
-			void searchInnoAgent(trimmed, category, controller.signal)
+			void searchEasyLearnAgent(trimmed, category, controller.signal)
 				.then((next) => {
 					// Cancellation can race with a resolved response; never restore stale results.
 					if (!controller.signal.aborted) setResponse(next);
@@ -67,7 +67,7 @@ function useSearchResults(query: string, category: SearchCategory) {
 		setLoadingMore(true);
 		setError("");
 		try {
-			const next = await searchInnoAgent(query.trim(), category, controller.signal, response.nextOffset);
+			const next = await searchEasyLearnAgent(query.trim(), category, controller.signal, response.nextOffset);
 			if (!controller.signal.aborted) setResponse((current) => ({
 				...next,
 				results: [...new Map([...current.results, ...next.results].map((result) => [result.id, result])).values()],

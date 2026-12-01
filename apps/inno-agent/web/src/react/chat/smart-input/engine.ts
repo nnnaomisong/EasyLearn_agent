@@ -351,7 +351,7 @@ export class SmartInputEngine {
 		const payload = this.buildClipboardPayload(selectionStart, selectionEnd);
 		if (!payload) return;
 
-		// Keep ordinary text useful when pasted outside Inno Agent. The app-specific
+		// Keep ordinary text useful when pasted outside EasyLearn Agent. The app-specific
 		// payload below is what restores the bubble and its bound files inside the
 		// composer; the fallback exposes the names instead of leaking PUA markers.
 		const fileNames = Array.from(new Set(payload.bubbles.flatMap((bubble) => bubble.files.map((file) => file.name))));

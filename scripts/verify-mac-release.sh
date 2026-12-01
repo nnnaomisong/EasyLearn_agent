@@ -12,8 +12,8 @@ cleanup() {
 }
 trap cleanup EXIT
 hdiutil attach "$DMG" -readonly -nobrowse -mountpoint "$MOUNT" -quiet
-APP="$MOUNT/Inno Agent.app"
-[[ -d "$APP" ]] || { echo 'DMG 中未找到 Inno Agent.app。' >&2; exit 1; }
+APP="$MOUNT/EasyLearn Agent.app"
+[[ -d "$APP" ]] || { echo 'DMG 中未找到 EasyLearn Agent.app。' >&2; exit 1; }
 codesign --verify --deep --strict --verbose=2 \
   -R='anchor apple generic and certificate leaf[subject.OU] = "Q5N3RF9WVC"' "$APP"
 DETAILS=$(codesign --display --verbose=4 "$APP" 2>&1)

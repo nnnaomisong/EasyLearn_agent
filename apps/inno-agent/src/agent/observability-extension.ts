@@ -1,5 +1,5 @@
 /**
- * Observability extension + prompt observer for Inno Agent.
+ * Observability extension + prompt observer for EasyLearn Agent.
  *
  * Two observation layers:
  * 1. Extension layer (pi.on)  — session lifecycle, model changes, compaction

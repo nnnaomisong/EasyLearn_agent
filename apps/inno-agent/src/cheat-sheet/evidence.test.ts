@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
@@ -8,6 +9,37 @@ import { createDefaultProfile } from "../memory/learner/types.js";
 import { collectCheatEvidence, validateCheatWiki } from "./evidence.js";
 
 describe("Cheat Sheet memory inputs", () => {
+	it("retrieves an untagged archive by original bytes and rejects a same-size replacement", async () => {
+		const data = await mkdtemp(resolve(tmpdir(), "inno-cheat-original-"));
+		try {
+			const raw = resolve(data, "l2/raw/original.txt");
+			writeText(raw, "abc");
+			appendJsonl(resolve(data, "l2/manifest.jsonl"), {
+				id: "a", rawPath: "raw/original.txt", status: "indexed", source: { origin: "user_upload" },
+				tags: [], wikiPages: ["wiki/concepts/topic.md"],
+			});
+			writeText(resolve(data, "l2/wiki/concepts/topic.md"), "---\nsource_ids: [a]\n---\n## Sorting\nSorting uses comparisons.");
+			const archiveKey = "3-" + createHash("sha256").update("abc").digest("hex");
+			const request = { course: "", topics: ["Sorting"], l1: false, l2: true,
+				contexts: [{ title: "Sorting", pages: [{ archiveKey, text: "comparison algorithms", peers: [] }] }] };
+			const { wiki } = await collectCheatEvidence(data, request);
+			expect(wiki).toHaveLength(1);
+			expect(await validateCheatWiki(data, wiki)).toEqual(["W1"]);
+			writeText(raw, "xyz");
+			const upload = { ...request, wikiByContent: true, contexts: [{ title: "Sorting",
+				pages: [{ text: "How to order elements", peers: [] }] }] };
+			const scoped = await collectCheatEvidence(data, { ...upload, wikiMode: "scope" });
+			expect(scoped.scopes?.[0]?.queries[0].query).toContain("How to order elements");
+			expect(scoped.scopes?.[0]?.pages).toHaveLength(1);
+			const fallback = await collectCheatEvidence(data, { ...upload, wikiMode: "keyword" });
+			expect(await validateCheatWiki(data, fallback.wiki)).toEqual(["W1"]);
+			expect(await validateCheatWiki(data, wiki)).toEqual([]);
+			expect((await collectCheatEvidence(data, request)).wiki).toEqual([]);
+		} finally {
+			await rm(data, { recursive: true, force: true });
+		}
+	});
+
 	it("matches each source section independently and renumbers Wiki excerpts across courses and layers", async () => {
 		const data = await mkdtemp(resolve(tmpdir(), "inno-cheat-match-test-"));
 		try {
@@ -34,6 +66,10 @@ describe("Cheat Sheet memory inputs", () => {
 				});
 				writeText(resolve(data, `l2/wiki/${id}.md`), `---\nsource_ids: [${id}]\n---\n${text}`);
 			}
+			const scoped = await collectCheatEvidence(data, { course: "数据结构", l1: false, l2: true, wikiMode: "scope",
+				topics: ["Rotation procedure"], contexts: [{ title: "Rotation procedure",
+					pages: [{ text: "数据结构 · AVL 左右双旋", peers: [] }] }] });
+			expect(scoped.scopes?.[0]?.queries[0]?.query).toContain("AVL 左右双旋");
 			const sharedPage = "排序\n把元素按指定顺序排列\n数据结构\nAVL 左右双旋\n根据平衡因子选择旋转";
 			const contexts = [
 				{ title: "排序", pages: [{ text: sharedPage, peers: ["AVL 左右双旋"] }] },

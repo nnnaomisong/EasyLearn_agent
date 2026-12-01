@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # ---------------------------------------------------------------------------
-# Inno Agent dev/test orchestrator
+# EasyLearn Agent dev/test orchestrator
 #
 # Subcommands:
 #   restart   (default) build (unless --skip-build) and restart services

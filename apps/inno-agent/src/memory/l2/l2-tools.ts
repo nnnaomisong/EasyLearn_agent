@@ -57,7 +57,7 @@ function uniquePaths(paths: string[]): string[] {
 }
 
 /**
- * Create L2 Wiki memory tools for the Inno Agent.
+ * Create L2 Wiki memory tools for the EasyLearn Agent.
  * When `isEnabled` is provided and returns false, the archive/query tools
  * short-circuit to a disabled notice without touching the knowledge base.
  * `l2Memory` keeps the retrieval index in sync; defaults to the per-dir

@@ -1,7 +1,7 @@
 import type { SearchCategory, SearchResponse } from "../../../src/shared/search.js";
 import { apiFetch } from "./client.js";
 
-export async function searchInnoAgent(
+export async function searchEasyLearnAgent(
 	query: string,
 	category: SearchCategory,
 	signal?: AbortSignal,

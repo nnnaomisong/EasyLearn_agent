@@ -790,7 +790,7 @@ function SidebarUserMenu({ compact = false }: { compact?: boolean }) {
 				>
 					<span className="flex h-7 w-7 shrink-0 select-none items-center justify-center rounded-full border border-[var(--inno-border)] bg-[var(--inno-surface)] text-[10px] font-semibold text-[var(--inno-text)]">EL</span>
 					{!compact ? <>
-						<span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--inno-text)]">EasyLearn</span>
+						<span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--inno-text)]">EasyLearn Agent</span>
 						<SettingsIcon size={14} className="shrink-0 text-[var(--inno-text-subtle)]" />
 					</> : null}
 				</Button>
@@ -1748,7 +1748,7 @@ export function SessionSidebar({ collapsed, isDesktopWindow, onOpenSearch, onPre
 						) : null}
 						<div className="min-w-0">
 							<h1 className="truncate text-base font-semibold tracking-tight text-[var(--inno-text)]">
-								EasyLearn
+								EasyLearn Agent
 							</h1>
 						</div>
 					</div>

@@ -1,4 +1,4 @@
-# Inno Agent Skills 生成器
+# EasyLearn Agent Skills 生成器
 
 Skills 生成器把一次性的引导、会话操作轨迹和用户反馈沉淀为 PI SDK 可直接加载的 `SKILL.md`。它复用现有 skills 目录、L3 会话索引和 `ask_user_question`，不修改 PI SDK，也不引入额外运行时依赖。
 
@@ -50,8 +50,8 @@ Skills 生成器把一次性的引导、会话操作轨迹和用户反馈沉淀�
 - **[Trace2Skill](https://arxiv.org/abs/2603.25158)**（[官方代码](https://github.com/Qwen-Applications/Trace2Skill)，Apache-2.0）：成功/失败轨迹分别分析、局部 patch 提炼、跨轨迹去重与冲突合并。完整论文还包含并行 analyst、层级合并和基准集选择；当前实现保留其核心经验归纳方式，不运行大规模 patch 优化。
 - **[Work2Skill](https://arxiv.org/abs/2610.12984)**（[代码与数据](https://github.com/china-qijizhifeng/Work2Skill)）：从人类 GUI 演示生成独立 `SKILL.md`，强调证据检查、步骤依赖、停止规则和完成检查。当前实现复用这些技能契约思想，但不包含屏幕录制、视频关键帧或 accessibility-tree 对齐。
 - **[Skill-DisCo](https://arxiv.org/html/2606.26669v1)**：轨迹规范化、子目标抽象、参数化、前置/后置条件和验证。当前实现生成 Markdown 程序而非可执行 Python/PFSM，因此不会宣称具备其编译与执行验证能力。
-- **[Voyager](https://arxiv.org/abs/2305.16291)**（[开源项目](https://github.com/MineDojo/Voyager)）：执行反馈、自我验证、技能存储与复用闭环。Inno Agent 增加人工发布闸门和版本备份，避免无监督写入污染技能库。
-- **[session-to-skill](https://github.com/jeness/session-to-skill)**（MIT）：当前会话聚焦总结与标准技能包生成的轻量交互参考。Inno Agent 额外实现了历史检索、显式脱敏、保存确认、版本元数据和回滚备份。
+- **[Voyager](https://arxiv.org/abs/2305.16291)**（[开源项目](https://github.com/MineDojo/Voyager)）：执行反馈、自我验证、技能存储与复用闭环。EasyLearn Agent 增加人工发布闸门和版本备份，避免无监督写入污染技能库。
+- **[session-to-skill](https://github.com/jeness/session-to-skill)**（MIT）：当前会话聚焦总结与标准技能包生成的轻量交互参考。EasyLearn Agent 额外实现了历史检索、显式脱敏、保存确认、版本元数据和回滚备份。
 
 ## 边界与后续增强
 

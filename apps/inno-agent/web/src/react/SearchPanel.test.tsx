@@ -4,7 +4,7 @@ import { renderWithTooltipProvider as render } from "./test-utils.js";
 import type { SearchResult } from "../../../src/shared/search.js";
 
 const mocks = vi.hoisted(() => ({ search: vi.fn() }));
-vi.mock("../api/search.js", () => ({ searchInnoAgent: mocks.search }));
+vi.mock("../api/search.js", () => ({ searchEasyLearnAgent: mocks.search }));
 vi.mock("react-i18next", () => {
 	const t = (key: string) => key;
 	return { useTranslation: () => ({ t }) };

@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Repository Layout
 
-This is an npm workspaces monorepo (Node.js >=20.6.0, ES modules) for **Inno Agent**, a personal learning agent built on the PI SDK.
+This is an npm workspaces monorepo (Node.js >=20.6.0, ES modules) for **EasyLearn Agent**, a personal learning agent built on the PI SDK.
 
 - `apps/inno-agent/` — backend (CLI + HTTP server), TypeScript, compiles to `dist/`.
 - `apps/inno-agent/web/` — frontend (React 19 + Lit + Tailwind 4 + Vite), workspace `inno-agent-web`.
@@ -140,7 +140,7 @@ GitHub Actions workflows (`.github/workflows/`):
 
 ## Design Philosophy
 
-Inno Agent is a **personal learning agent** — not a general coding agent. Key stances that shape the codebase:
+EasyLearn Agent is a **personal learning agent** — not a general coding agent. Key stances that shape the codebase:
 
 - **Layered memory, not a flat chat summary.** Learner state (L1), archived knowledge (L2), and recent dialogue (L3) have different lifecycles — each lives in its own layer with explicit boundaries enforced in the system prompt and storage layout.
 - **Durable facts go to tools, not replies.** Anything that affects future teaching is written to L1/L2 via tools, so personalization decisions are evidence-driven and traceable.

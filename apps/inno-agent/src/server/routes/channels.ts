@@ -83,7 +83,7 @@ export async function handleChannelsRoutes(
 		const target = channelRegistry.getDefaultTarget(channelTestMatch.name);
 		const text = typeof body.text === "string" && body.text.trim()
 			? body.text.trim()
-			: "Inno Agent 飞书主动推送测试。";
+			: "EasyLearn Agent 飞书主动推送测试。";
 		if (!channel) {
 			json(res, 404, { error: "Channel not found" });
 			return true;

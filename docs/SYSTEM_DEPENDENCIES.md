@@ -1,6 +1,6 @@
-# Inno Agent 系统环境依赖文档
+# EasyLearn Agent 系统环境依赖文档
 
-本文档列出了 Inno Agent 在沙箱/容器镜像中运行所需的全部系统级依赖，分为**构建时依赖**、**运行时必要依赖**、**可选运行时依赖**、**Python 科学计算环境**、**Native 原生模块**五个部分。
+本文档列出了 EasyLearn Agent 在沙箱/容器镜像中运行所需的全部系统级依赖，分为**构建时依赖**、**运行时必要依赖**、**可选运行时依赖**、**Python 科学计算环境**、**Native 原生模块**五个部分。
 
 ---
 
@@ -135,7 +135,7 @@ macOS / Windows 发布流程通过 `scripts/prepare-libreoffice.sh` / `.ps1` 暂
 
 ### 3.5 Python 科学计算环境（Miniforge）
 
-Inno Agent 是一个面向学习和探索的智能体项目，用户经常需要通过终端执行 Python 脚本、Jupyter Notebook、数据分析等任务。推荐在镜像中预装 **Miniforge**（conda-forge 社区维护的 conda 发行版），提供完整的 Python 科学生态。
+EasyLearn Agent 是一个面向学习和探索的智能体项目，用户经常需要通过终端执行 Python 脚本、Jupyter Notebook、数据分析等任务。推荐在镜像中预装 **Miniforge**（conda-forge 社区维护的 conda 发行版），提供完整的 Python 科学生态。
 
 #### 为什么不选 Anaconda / Miniconda？
 
@@ -295,7 +295,7 @@ find /app/node_modules/node-pty/prebuilds -name "spawn-helper" -exec chmod +x {}
 ## 六、依赖关系图
 
 ```
-Inno Agent
+EasyLearn Agent
 ├── [运行时必要] bash ───────────────── PTY 终端 Shell
 ├── [运行时必要] unzip ──────────────── 技能包安装、ZIP 校验
 ├── [运行时必要] zip ────────────────── 工作区下载打包

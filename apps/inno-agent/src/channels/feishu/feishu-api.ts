@@ -78,7 +78,7 @@ export class FeishuAPI {
 	 * Reply to a message by message_id.
 	 */
 	async replyMessage(messageId: string, text: string): Promise<void> {
-		const posts = this.buildMarkdownPosts(text, "Inno Agent");
+		const posts = this.buildMarkdownPosts(text, "EasyLearn Agent");
 		for (let i = 0; i < posts.length; i++) {
 			const post = posts[i];
 			const resp = await this.client.im.v1.message.reply({
@@ -104,7 +104,7 @@ export class FeishuAPI {
 	 * Send a message to a chat by chat_id.
 	 */
 	async sendMessage(chatId: string, text: string): Promise<void> {
-		const posts = this.buildMarkdownPosts(text, "Inno Agent");
+		const posts = this.buildMarkdownPosts(text, "EasyLearn Agent");
 		for (let i = 0; i < posts.length; i++) {
 			const post = posts[i];
 			const resp = await this.client.im.v1.message.create({
@@ -438,7 +438,7 @@ export class FeishuAPI {
 			template = "turquoise";
 		}
 
-		const headerTitle = state.isComplete ? "Inno Agent" : "Inno Agent ⟳";
+		const headerTitle = state.isComplete ? "EasyLearn Agent" : "EasyLearn Agent ⟳";
 
 		return {
 			config: { update_multi: true, wide_screen_mode: true },

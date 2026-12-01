@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────────────────────
-# scripts/build-mac.sh  —  Inno Agent 本地 macOS 打包脚本
+# scripts/build-mac.sh  —  EasyLearn Agent 本地 macOS 打包脚本
 #
 # 用法：
 #   ./scripts/build-mac.sh              # 打包当前版本
@@ -46,7 +46,7 @@ echo "▶ 打包 Electron DMG (arm64)…"
 CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dmg --arm64 --publish never
 
 # ── 5. 完成提示 ───────────────────────────────────────────────────────────────
-DMG="$REPO_ROOT/dist-electron/Inno Agent-${VERSION}-arm64.dmg"
+DMG="$REPO_ROOT/dist-electron/EasyLearn Agent-${VERSION}-arm64.dmg"
 echo ""
 echo "✅ 打包完成：$DMG"
 echo "   大小：$(du -sh "$DMG" 2>/dev/null | cut -f1)"

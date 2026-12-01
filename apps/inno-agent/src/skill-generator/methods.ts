@@ -36,7 +36,7 @@ export function buildSkillGeneratorPrompt(userInput: string): string {
 	const suffix = userInput.trim()
 		? `\n\n用户补充的目标、方法偏好或技能名称：\n${userInput.trim()}`
 		: "";
-	return `进入 Inno Agent 技能生成器模式。请把用户的流程沉淀成可由 PI SDK 直接加载的 SKILL.md，而不是只在回复里给建议。
+	return `进入 EasyLearn Agent 技能生成器模式。请把用户的流程沉淀成可由 PI SDK 直接加载的 SKILL.md，而不是只在回复里给建议。
 
 可选方法：
 ${formatSkillGeneratorMethods()}

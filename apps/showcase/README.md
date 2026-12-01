@@ -1,6 +1,6 @@
-# Inno Agent Showcase
+# EasyLearn Agent Showcase
 
-静态案例回放站：把真实使用 Inno Agent 的会话录制导出为 JSON，然后**直接用产品真实前端**流式回放——文字逐字打出、thinking 展开、工具调用逐个出现并完成、右侧文件预览/知识库（L2 wiki)/学习者画像（L1）实时联动，和真实使用完全一致。
+静态案例回放站：把真实使用 EasyLearn Agent 的会话录制导出为 JSON，然后**直接用产品真实前端**流式回放——文字逐字打出、thinking 展开、工具调用逐个出现并完成、右侧文件预览/知识库（L2 wiki)/学习者画像（L1）实时联动，和真实使用完全一致。
 
 ## 工作原理（v3：真实 UI + 流式 mock 后端）
 

@@ -1,7 +1,7 @@
 # ============================================================================
-# Inno Agent 基础镜像
+# EasyLearn Agent 基础镜像
 #
-# 基于 node:22-bookworm，预装 Inno Agent 运行时所需的所有系统级依赖
+# 基于 node:22-bookworm，预装 EasyLearn Agent 运行时所需的所有系统级依赖
 # 和 Miniforge (Python >= 3.11) 科学计算环境。
 #
 # 构建：

@@ -177,8 +177,8 @@
 	},
 	"desktop": {
 		"closeDialog": {
-			"title": "Close EasyLearn",
-			"message": "How would you like to close EasyLearn?",
+			"title": "Close EasyLearn Agent",
+			"message": "How would you like to close EasyLearn Agent?",
 			"detail": "Choose “Close window” to keep the app running in the background, or “Quit app” to stop the background service. Check “Remember my choice” to use it next time. You can change it later in Settings > General.",
 			"buttons": {
 				"hide": "Close window",

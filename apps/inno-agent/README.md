@@ -1,4 +1,4 @@
-# Inno Agent
+# EasyLearn Agent
 
 基于 PI SDK 的个人学习 Agent，支持多渠道交互（CLI / Web UI / 飞书 / 微信）、三层记忆系统（L1 学习者画像 + L2 Wiki 知识库 + L3 会话记录及跨对话检索）、定时任务调度、Practice Lab 网页终端。
 
@@ -153,7 +153,7 @@ src/                  # 后端 (Node.js)
 ├── terminal/         # Practice Lab WebSocket 终端与运行记录
 └── storage/          # 文件存储
 
-.inno/skills/         # Inno Agent 实际加载的项目级 Skills 目录
+.inno/skills/         # EasyLearn Agent 实际加载的项目级 Skills 目录
 
 web/                  # 前端 (React + Lit + Tailwind + Vite)
 ├── src/

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Inno Agent — local Content Hub bundle service.
+ * EasyLearn Agent — local Content Hub bundle service.
  *
  * Serves the "bundle" content-source contract that inno-agent's RemoteContentSource
  * speaks, so you can host skills + workspace templates yourself (e.g. backed by a

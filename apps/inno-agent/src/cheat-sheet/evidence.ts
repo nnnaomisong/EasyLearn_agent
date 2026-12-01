@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
 import { basename, extname, resolve } from "node:path";
 import { collectLearningEvidence } from "../memory/learner/evidence.js";
 import { loadProfile, loadRecentEvents } from "../memory/learner/profile-store.js";
@@ -9,8 +12,8 @@ import { readWikiFrontmatterArray } from "../memory/l2/wiki-page-model-view.js";
 import { readTextAsync } from "../storage/file-store.js";
 import { resolveContainedPathAsync } from "../utils/path-safety.js";
 
-type TopicContext = { title: string; pages: Array<{ text: string; peers: string[] }> };
-export type EvidenceRequest = { course: string; topics: string[]; l1: boolean; l2: boolean; contexts?: TopicContext[]; wikiMode?: "scope" | "keyword" };
+type TopicContext = { title: string; pages: Array<{ archiveKey?: string; text: string; peers: string[] }> };
+export type EvidenceRequest = { wikiByContent?: boolean; course: string; topics: string[]; l1: boolean; l2: boolean; contexts?: TopicContext[]; wikiMode?: "scope" | "keyword" };
 export type WikiLocation = { path: string; heading: string; contentHash: string; course: string; via: "vector" | "keyword"; score?: number };
 export type WikiEvidence = { id: string; where: string; sourceIds: string[]; topics: string[]; text: string; location?: WikiLocation };
 export type WikiPageScope = { path: string; contentHash: string; sourceIds: string[]; indexable: boolean };
@@ -69,11 +72,42 @@ const term = (text: string) => key(topicName(text));
 const generic = new Set(["排序", "索引", "查询", "搜索", "树", "图", "概述", "基础", "复习", "重点", "算法", "计算", "设计"]);
 const specific = (text: string) => text.length >= 3 && !generic.has(text);
 
+// Older uploads can have no course tags. Only the original bytes establish
+// identity here: manifest.contentHash describes the extracted text.
+async function exactArchiveEntries(dir: string, fingerprints: Set<string>) {
+	const matches = new Map<string, Set<string>>();
+	const sizes = new Set([...fingerprints].map((value) => Number(value.split("-")[0])));
+	if (!sizes.size) return matches;
+	for (const entry of userEntries(dir)) {
+		if (entry.tags.length || !entry.rawPath) continue;
+		try {
+			const path = await resolveContainedPathAsync(dir, entry.rawPath);
+			if (!path) continue;
+			const info = await stat(path);
+			if (!info.isFile() || !sizes.has(info.size)) continue;
+			const hash = createHash("sha256");
+			for await (const chunk of createReadStream(path)) hash.update(chunk);
+			const fingerprint = `${info.size}-${hash.digest("hex")}`;
+			if (!fingerprints.has(fingerprint)) continue;
+			const ids = matches.get(fingerprint) ?? new Set<string>();
+			ids.add(entry.id);
+			matches.set(fingerprint, ids);
+		} catch {
+			// An unavailable original cannot establish provenance.
+		}
+	}
+	return matches;
+}
+
+const contentScope = "wiki:upload-content";
+
 async function* archivedWikiPages(dir: string, course: string, candidates?: Set<string>) {
-	const entries = userEntries(dir).filter((entry) => entry.tags.some((tag) => key(tag) === course));
+	const fingerprint = /^archive:(\d+-[a-f0-9]{64})$/.exec(course)?.[1];
+	const ids = fingerprint ? (await exactArchiveEntries(dir, new Set([fingerprint]))).get(fingerprint) : undefined;
+	const entries = userEntries(dir).filter((entry) => course === contentScope || (fingerprint ? ids?.has(entry.id) : entry.tags.some((tag) => key(tag) === course)));
 	const entryIds = new Set(entries.map((entry) => entry.id));
 	const paths = [...new Set(entries.flatMap((entry) => entry.wikiPages))];
-	for (const path of (candidates ? paths.filter((item) => candidates.has(item)) : paths.slice(0, 120))) {
+	for (const path of (candidates ? paths.filter((item) => candidates.has(item)) : course === contentScope ? paths : paths.slice(0, 120))) {
 		if (!isWikiContentPath(path)) continue;
 		const file = await resolveContainedPathAsync(resolve(dir, "wiki"), path.slice("wiki/".length));
 		if (!file) continue;
@@ -156,12 +190,33 @@ export async function collectCheatEvidence(data: string, request: EvidenceReques
 		const titles = [entry.title ?? "", ...entry.wikiPages.map((path) => basename(path, extname(path)))];
 		for (const tag of entry.tags) register(tag, titles);
 	}
+	const exact = request.l2 && !request.wikiByContent ? await exactArchiveEntries(resolve(data, "l2"), new Set(request.contexts.flatMap(({ pages }) => pages.flatMap((page) => page.archiveKey ? [page.archiveKey] : [])))) : new Map<string, Set<string>>();
 	const names = [...courses.keys()];
 	const explicit = key(request.course);
 	const groups = new Map<string, WikiScope["queries"]>();
 	for (const context of request.contexts) {
 		if (!request.topics.includes(context.title)) continue;
 		const sections = topicSections(context, names);
+		// Course tags are optional on old archives. For workbench uploads the
+		// cited slide supplies the query even when the draft paraphrases it.
+		if (request.wikiByContent && request.l2) {
+			const excerpt = sections[0] || context.pages.find((page) => page.text.trim())?.text;
+			if (excerpt) groups.set(contentScope, [...(groups.get(contentScope) ?? []),
+				{ topic: context.title, query: `${topicName(context.title)}\n${excerpt}`.slice(0, 450) }]);
+		}
+		const fingerprint = context.pages[0]?.archiveKey;
+		if (fingerprint && exact.has(fingerprint) && context.pages.every((page) => page.archiveKey === fingerprint)) {
+			const scope = `archive:${fingerprint}`;
+			const excerpt = sections[0] ?? context.pages[0].text;
+			groups.set(scope, [...(groups.get(scope) ?? []), { topic: context.title, query: `${topicName(context.title)}\n${excerpt}`.slice(0, 450) }]);
+		}
+		// Draft headings may paraphrase the slide. A page naming only the
+		// selected course can supply the query when it backs a single topic.
+		if (!sections.length && explicit && courses.has(explicit) && context.pages.length
+			&& context.pages.every(({ text, peers }) => !peers.length && mentions(text, explicit)
+				&& names.every((name) => name === explicit || !mentions(text, name)))) {
+			sections.push(context.pages[0].text.slice(0, 650));
+		}
 		if (!sections.length) continue;
 		const normalized = sections.map(key);
 		const named = names.filter((name) => sections.some((section) => mentions(section, name)));
@@ -182,12 +237,12 @@ export async function collectCheatEvidence(data: string, request: EvidenceReques
 	const keyword = new Map<string, WikiEvidence[]>();
 	if (request.l2 && request.wikiMode === "scope") result.scopes = [];
 	for (const [course, queries] of groups) {
-		if (request.l1) {
+		if (request.l1 && course !== contentScope) {
 			const match = await collectCourseEvidence(data, { course, topics: queries.map(({ topic }) => topic), l1: true, l2: false })
 				.catch(() => undefined);
 			if (match) result.learning.push(...match.learning);
 		}
-		if (!request.l2) continue;
+		if (!request.l2 || (request.wikiByContent && course !== contentScope)) continue;
 		const pages: WikiPageScope[] = [];
 		try {
 			for await (const { path, contentHash, sourceIds, body } of archivedWikiPages(resolve(data, "l2"), course)) {

@@ -531,7 +531,7 @@ export class MockBackend {
 			return jsonResponse({ accepted: true });
 		}
 		if (pathname === "/api/chat") {
-			return jsonResponse({ error: "这是回放演示环境，无法发送新消息。下载 Inno Agent 亲自体验 →" }, 503);
+			return jsonResponse({ error: "这是回放演示环境，无法发送新消息。下载 EasyLearn Agent 亲自体验 →" }, 503);
 		}
 		if (pathname === "/health") return jsonResponse({ ok: true });
 
