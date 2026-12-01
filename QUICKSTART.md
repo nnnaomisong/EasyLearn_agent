@@ -1,6 +1,6 @@
 # Quickstart
 
-5 分钟把 Inno Agent 跑起来。
+5 分钟把 EasyLearn Agent 跑起来。
 
 ## 1. 前置条件
 

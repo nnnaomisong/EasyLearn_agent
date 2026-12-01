@@ -2,8 +2,8 @@
 	"name": "inno-agent",
 	"version": "0.8.0",
 	"private": true,
-	"description": "Personal learning agent built on PI SDK with three-layer memory system",
-	"author": "Inno Agent Contributors",
+	"description": "EasyLearn Agent for course Q&A and personalized exam review",
+	"author": "nnnaomisong",
 	"type": "module",
 	"workspaces": [
 		"apps/inno-agent",
@@ -40,7 +40,7 @@
 	},
 	"build": {
 		"appId": "com.inno.agent",
-		"productName": "Inno Agent",
+		"productName": "EasyLearn Agent",
 		"afterPack": "scripts/after-pack.cjs",
 		"directories": {
 			"output": "dist-electron"
@@ -81,7 +81,7 @@
 			]
 		},
 		"dmg": {
-			"title": "Inno Agent",
+			"title": "EasyLearn Agent",
 			"size": "3g"
 		},
 		"linux": {

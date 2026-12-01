@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ──────────────────────────────────────────────────────────────────────────────
-# scripts/build-linux.sh  —  Inno Agent 本地 Linux 打包脚本
+# scripts/build-linux.sh  —  EasyLearn Agent 本地 Linux 打包脚本
 #
 # 用法：
 #   ./scripts/build-linux.sh                   # 打包 AppImage（默认）

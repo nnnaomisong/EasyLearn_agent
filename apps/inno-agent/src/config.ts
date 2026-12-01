@@ -783,7 +783,7 @@ export function getJobsDir(projectDir: string): string {
 }
 
 /**
- * Get the Inno Agent skills directory loaded by the PI resource loader.
+ * Get the EasyLearn Agent skills directory loaded by the PI resource loader.
  */
 export function getSkillsDir(projectDir: string): string {
 	return join(projectDir, ".inno", "skills");

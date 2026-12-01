@@ -6,7 +6,7 @@ import { parseDocument, screenshotDocument, DocumentParseError } from "../memory
 import { logger } from "../logger.js";
 
 /**
- * Create document parsing tools for the Inno Agent.
+ * Create document parsing tools for the EasyLearn Agent.
  */
 export function createDocumentTools(): ToolDefinition[] {
 	const parseDocumentTool = defineTool({

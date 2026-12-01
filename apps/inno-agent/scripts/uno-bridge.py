@@ -1,4 +1,4 @@
-# uno-bridge.py — JSON-lines stdio bridge between the Inno Agent backend and a
+# uno-bridge.py — JSON-lines stdio bridge between the EasyLearn Agent backend and a
 # headless LibreOffice process.
 #
 # This script must run under LibreOffice's bundled python (macOS:
@@ -746,7 +746,7 @@ def handle(engine, request):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Inno Agent UNO bridge")
+    parser = argparse.ArgumentParser(description="EasyLearn Agent UNO bridge")
     parser.add_argument("--soffice", required=True)
     parser.add_argument("--port", type=int, default=2002)
     args = parser.parse_args()

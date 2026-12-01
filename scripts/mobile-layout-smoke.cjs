@@ -75,7 +75,7 @@ const sizes = [[320,568],[375,667],[390,844],[430,932],[768,1024],[844,390],[960
       await screenshot('workspace');
       await page.getByRole('button', { name: '收起工作区', exact: true }).click();
       await openSidebar();
-      await page.getByRole('button', { name: 'IA Inno Agent' }).click();
+      await page.getByRole('button', { name: 'EL EasyLearn Agent' }).click();
       await page.getByRole('button', { name: '设置', exact: true }).click();
       const dialog = page.getByRole('dialog');
       for (const tab of ['通用','模型','记忆','集成','渠道','MCP','实验室','关于']) {
@@ -117,7 +117,7 @@ const sizes = [[320,568],[375,667],[390,844],[430,932],[768,1024],[844,390],[960
       if (width === 390) {
         await page.goto(base);
         await openSidebar();
-        await page.getByRole('button', { name: 'IA Inno Agent' }).click();
+        await page.getByRole('button', { name: 'EL EasyLearn Agent' }).click();
         await page.getByRole('button', { name: '设置', exact: true }).click();
         await page.evaluate(() => {
           Object.defineProperty(window.visualViewport, 'height', { configurable: true, value: 360 });

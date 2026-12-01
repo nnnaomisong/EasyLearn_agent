@@ -1592,7 +1592,7 @@ export function WorkspaceBrowser({ onPreviewFile, dndManager, variant = "workspa
 			>
 				{isSidebar ? (
 					<div className="inno-sidebar-header px-3 pb-1 pt-2.5">
-						{/* Match the Inno Agent header's 28px action row; a bare 24px title sits 2px too high. */}
+						{/* Match the EasyLearn Agent header's 28px action row; a bare 24px title sits 2px too high. */}
 						<div className="flex min-h-7 items-center">
 							<h1 className="truncate text-base font-semibold tracking-tight text-[var(--inno-text)]">{t("nav.files")}</h1>
 						</div>

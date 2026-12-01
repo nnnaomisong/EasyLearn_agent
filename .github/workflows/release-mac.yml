@@ -84,7 +84,7 @@ jobs:
       - name: Upload DMG artifact
         uses: actions/upload-artifact@v4
         with:
-          name: InnoAgent-${{ steps.pkg.outputs.version }}-arm64
+          name: EasyLearnAgent-${{ steps.pkg.outputs.version }}-arm64
           path: dist-electron/*.dmg
           retention-days: 30
           if-no-files-found: error
@@ -94,7 +94,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          name: "Inno Agent v${{ steps.pkg.outputs.version }}"
+          name: "EasyLearn Agent v${{ steps.pkg.outputs.version }}"
           files: dist-electron/*.dmg
           generate_release_notes: true
           draft: false

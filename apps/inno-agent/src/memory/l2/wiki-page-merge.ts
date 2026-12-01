@@ -41,7 +41,7 @@ function outputText(response: Awaited<ReturnType<typeof complete>>): string {
 
 export function buildWikiPageMergeSystemPrompt(): string {
 	return [
-		"Combine two versions of the same Inno Agent wiki page into one coherent file.",
+		"Combine two versions of the same EasyLearn Agent wiki page into one coherent file.",
 		"The first input is the persisted page; the second is a new source-derived version. Both are evidence and neither may be silently discarded.",
 		"The page may mention other subjects for comparison, but every comparison must stay attached to the subject and source that support it.",
 		"",

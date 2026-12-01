@@ -1,4 +1,4 @@
-# 用 Inno Agent 搭建专属学习 Agent
+# 用 EasyLearn Agent 搭建专属学习 Agent
 
 **版本** v0.2.3 · 2026-06-07 · 华东师范大学上海智能教育研究院
 

@@ -1,6 +1,6 @@
 # 从真实对话导出一个可回放案例
 
-本文档是「真实 Inno Agent 会话 → showcase 回放站」的完整操作手册。案例数据如何构成、脱敏规则、限制与排查都在后面几节。
+本文档是「真实 EasyLearn Agent 会话 → showcase 回放站」的完整操作手册。案例数据如何构成、脱敏规则、限制与排查都在后面几节。
 
 ## 总览
 
@@ -31,7 +31,7 @@
 
 ### 一次性准备
 
-按钮和接口需要新版本代码。如果你本机的 Inno Agent 服务是之前启动的,先重启加载新构建:
+按钮和接口需要新版本代码。如果你本机的 EasyLearn Agent 服务是之前启动的,先重启加载新构建:
 
 ```bash
 npm run build                  # 构建后端 + 前端
@@ -41,7 +41,7 @@ npm run server -- --home ./runtime --workspace ./workspace --port 3000
 
 ### 每次导出
 
-1. 打开 Inno Agent 界面,左侧会话列表**悬停**要导出的那条会话;
+1. 打开 EasyLearn Agent 界面,左侧会话列表**悬停**要导出的那条会话;
 2. 在动作栏点**场记板图标**「导出为回放案例」(在「导出为 Markdown」图标旁边);
 3. 弹窗显示案例标题和导出目录(`runtime/data/showcase-exports/cases/`),点确定即可。
    多次导出自动合并到同一个 index,不用管命名和覆盖。

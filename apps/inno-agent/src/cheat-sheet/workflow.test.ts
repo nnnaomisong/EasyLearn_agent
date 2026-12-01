@@ -877,7 +877,7 @@ describe("Cheat Sheet workflow", () => {
 
 		await workflow.dispatch({ action: "generate" });
 		expect(deps.evidence).toHaveBeenCalledExactlyOnceWith({ course: "数据结构", topics: ["AVL 旋转"],
-			contexts: [{ title: "AVL 旋转", pages: [{ text: "AVL 旋转", peers: [] }] }] });
+			contexts: [{ title: "AVL 旋转", pages: [{ archiveKey: expect.stringMatching(/^\d+-[a-f0-9]{64}$/), text: "AVL 旋转", peers: [] }] }] });
 		const supplementPrompt = deps.generate.mock.calls[1][0];
 		expect(supplementPrompt).toContain('"kind":"self_report","result":"partial"');
 		expect(supplementPrompt).not.toMatch(/学生的私人备注|ev1/);

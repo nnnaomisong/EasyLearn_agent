@@ -56,7 +56,7 @@ fi
 
 if [[ "$KEEP_LOCALES" -eq 0 ]]; then
   # Strip interface locales we do not ship with; the app UI stays in the
-  # system language for en/zh users, which covers Inno Agent's audience.
+  # system language for en/zh users, which covers EasyLearn Agent's audience.
   # This removes well over half of LibreOffice.app's installed size.
   find "$DEST_DIR/LibreOffice.app/Contents/Resources" -maxdepth 1 -name "*.lproj" \
     ! -name "en.lproj" ! -name "zh_CN.lproj" ! -name "zh_TW.lproj" ! -name "Base.lproj" \

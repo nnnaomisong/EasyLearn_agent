@@ -15,7 +15,7 @@ import { verifiedExamClaim } from "./exam-claim.js";
 import { CheatSheetError, type makeContentModel } from "./model.js";
 import { checkPdf, hasPrintMath, pageLimit, paperSize, papers, pdfSizes, type PrintSettings } from "./print.js";
 
-type Source = { id: string; where: string; text: string } & Partial<Pick<WikiEvidence, "location" | "sourceIds">>;
+type Source = { archiveKey?: string; id: string; where: string; text: string } & Partial<Pick<WikiEvidence, "location" | "sourceIds">>;
 const WIKI_REFINEMENT_MS = 120_000;
 const SOURCE_BATCH = 28_000;
 const EXCERPT_BATCH_SIZE = 6;
@@ -590,17 +590,19 @@ export class CheatSheetWorkflow {
 					gaps.push(`${selection.name} 超过 ${limits.bytes / 1024 ** 2} MiB`);
 					continue;
 				}
+				const bytes = await readFile(path);
+				const archiveKey = `${bytes.length}-${hash(bytes)}`;
 				const prefix = `${selection.exam ? "E" : "S"}${index + 1}:P`;
 				if (extname(path).toLowerCase() !== ".pdf") {
 					const entries = await worker<Array<{ position: string; text: string; gap?: string }>>({ action: "office", path });
 					for (const [i, entry] of entries.entries()) {
 						const where = `${selection.name} ${entry.position}`;
-						if (entry.text) sources.push({ id: prefix + (i + 1), where, text: entry.text });
+						if (entry.text) sources.push({ archiveKey, id: prefix + (i + 1), where, text: entry.text });
 						if (entry.gap) gaps.push(`${where}：${entry.gap}`);
 					}
 					continue;
 				}
-				const total = (await pdfSizes(await readFile(path))).length;
+				const total = (await pdfSizes(bytes)).length;
 				const result = await worker<ParsedDocumentResult>({ action: "parse", path }).catch((error) => {
 					if (error instanceof CheatSheetError && error.code === "EMPTY_RESULT") return { pages: [] };
 					throw error;
@@ -609,7 +611,7 @@ export class CheatSheetWorkflow {
 				for (const page of result.pages) {
 					if (!page.text.trim() || (page.pageNumber < 1 || page.pageNumber > total)) continue;
 					positions.add(page.pageNumber);
-					sources.push({ id: prefix + page.pageNumber,
+					sources.push({ archiveKey, id: prefix + page.pageNumber,
 						where: `${selection.name} 原件第 ${page.pageNumber} 页`, text: page.text.trim() });
 				}
 				for (let page = 1; page <= total; page++) if (!positions.has(page)) gaps.push(`${selection.name} 原件第 ${page} 页无可读文本`);
@@ -718,8 +720,8 @@ export class CheatSheetWorkflow {
 			if (!sourceFallback && (this.web || inputs.course) && this.deps.evidence && memoryTopics.length
 				&& (this.web ? !draft : !next.clarification && !next.conflicts.length)) {
 				const contexts = this.web ? memoryTopics.map(({ title, sources: ids }) => ({
-					title, pages: sources.filter(({ id }) => id.startsWith("S") && ids.includes(id)).map(({ id, text }) => ({
-						text, peers: next.topics.filter((topic) => topic.title !== title && topic.sources.includes(id)).map((topic) => topic.title),
+					title, pages: sources.filter(({ id }) => id.startsWith("S") && ids.includes(id)).map(({ id, text, archiveKey }) => ({
+						archiveKey, text, peers: next.topics.filter((topic) => topic.title !== title && topic.sources.includes(id)).map((topic) => topic.title),
 					})),
 				})) : undefined;
 				const scopedWiki = this.web && this.deps.validateWiki;
@@ -732,7 +734,7 @@ export class CheatSheetWorkflow {
 					const topics = request.topics.filter((title) => !next.topics.find((topic) => topic.title === title)?.sources.some((id) => id.startsWith("W")));
 					if (!topics.length) break;
 					const evidence = await (wikiMode
-						? this.deps.evidence({ ...request, topics, wikiMode }, deadline)
+						? this.deps.evidence({ ...request, topics, wikiMode, wikiByContent: true }, deadline)
 						: this.deps.evidence({ ...request, topics })).catch(() => undefined);
 					if (!evidence || deadline?.aborted) continue;
 					if (scopedWiki) {

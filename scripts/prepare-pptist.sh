@@ -32,7 +32,7 @@ PPTist is licensed under AGPL-3.0; see [LICENSE](./LICENSE).
 Upstream source: https://github.com/pipipi-pikachu/PPTist/tree/$PPTIST_COMMIT
 Source archive: https://codeload.github.com/pipipi-pikachu/PPTist/tar.gz/$PPTIST_COMMIT
 Inno Agent modifications: https://github.com/hhyqhh/inno-agent/blob/refactor/scripts/patches/pptist-embed.patch
-Rebuild: run scripts/prepare-pptist.sh from the Inno Agent repository.
+Rebuild: run scripts/prepare-pptist.sh from the EasyLearn Agent repository.
 The upstream lockfile pins dependencies; the patch adds the host bridge,
 import completion/error signals, correlated full PPTX byte exports and embedded save shortcuts,
 fixed imported text boxes, immediate model updates, host-owned file actions,

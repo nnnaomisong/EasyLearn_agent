@@ -1,4 +1,4 @@
-# InnoAgent GUI 设计规范
+# EasyLearnAgent GUI 设计规范
 
 > 状态：初版。作为新增和调整 GUI 的共同依据；现有界面按组件族逐步迁移，不要求一次性重做。
 
@@ -6,7 +6,7 @@
 
 本规范适用于 `apps/inno-agent/web/src/` 中由项目维护的 GUI，包括 React 页面、共享控件、弹层和 Electron/Web 共用界面。它约束视觉表现和交互反馈，不替代业务状态、权限或数据流设计。
 
-InnoAgent 的界面应让学习和工作过程显得清晰、可靠、亲和。整体追求克制、轻盈、协调的视觉语言：信息密度高但不拥挤，表面层次明确但不靠重阴影，品牌色用于强调而不铺满界面。ZCode 是审美和组件组织的参考，具体规范以 InnoAgent 的产品语境和现有主题为基础。
+EasyLearnAgent 的界面应让学习和工作过程显得清晰、可靠、亲和。整体追求克制、轻盈、协调的视觉语言：信息密度高但不拥挤，表面层次明确但不靠重阴影，品牌色用于强调而不铺满界面。ZCode 是审美和组件组织的参考，具体规范以 EasyLearnAgent 的产品语境和现有主题为基础。
 
 **统一指同一语义角色共享基础规则，不代表所有控件都长得一样。** 工作区选择器可以由搜索、工作区列表和底部动作组成；权限选择器可以用带说明的单选项和风险提示。它们应共享弹层表面、排版节奏、选中反馈和开合动效，再通过明确的变体表达各自的信息结构。
 
@@ -14,7 +14,7 @@ InnoAgent 的界面应让学习和工作过程显得清晰、可靠、亲和。�
 
 - `apps/inno-agent/web/src/app.css`：基础字体、颜色、主题变量默认值、通用样式及 Tailwind 入口。
 - `apps/inno-agent/web/src/themes.css`：`light` 和 `dark` 两套主题的语义变量覆写。
-- `apps/inno-agent/web/src/react/ui/`：项目共享控件库。`index.ts` 是公开入口；组件按文件维护，包含 Radix 行为基元的 InnoAgent 样式包装、数据驱动的交互模式，以及 `Button`、`Input`、`Textarea`、`Checkbox`、`Radio`、`Switch` 等共享控件。
+- `apps/inno-agent/web/src/react/ui/`：项目共享控件库。`index.ts` 是公开入口；组件按文件维护，包含 Radix 行为基元的 EasyLearnAgent 样式包装、数据驱动的交互模式，以及 `Button`、`Input`、`Textarea`、`Checkbox`、`Radio`、`Switch` 等共享控件。
 - React 业务组件：组合共享控件并承载各自的内容与状态。优先复用共享语义；只有确实不同的交互结构才建立变体。
 - `@earendil-works/pi-web-ui`、Markdown、代码编辑器和终端等依赖拥有自己的渲染约定。项目用语义变量和局部适配层接入，不直接把第三方内部样式当作项目规范。
 
@@ -24,9 +24,9 @@ InnoAgent 的界面应让学习和工作过程显得清晰、可靠、亲和。�
 
 ZCode 的做法可以归纳为三层：`DESIGN.md` 明确必须遵守的视觉规则；主题 token 把语义角色映射到实现值；共享基础组件让业务界面通过组合而不是重写样式来使用这些规则。它的架构检查脚本另行检查模块边界、循环依赖和深层导入，不能据此认为字号、颜色等每条视觉规定也由自动检查兜底。
 
-InnoAgent 先按同样的层次推进：本文约束新增和正在迁移的 GUI，`app.css` / `themes.css` 提供值，`react/ui/` 及其共享样式承担可复用的表面和状态。目前还没有覆盖视觉规则的自动检查；因此新增界面必须主动复用已定义的组件和 token。等一个组件族迁移稳定后，再为确实可静态判断的约束补检查，不对尚未迁移的存量界面一次性强制改写。
+EasyLearnAgent 先按同样的层次推进：本文约束新增和正在迁移的 GUI，`app.css` / `themes.css` 提供值，`react/ui/` 及其共享样式承担可复用的表面和状态。目前还没有覆盖视觉规则的自动检查；因此新增界面必须主动复用已定义的组件和 token。等一个组件族迁移稳定后，再为确实可静态判断的约束补检查，不对尚未迁移的存量界面一次性强制改写。
 
-当前基础层由 Radix 提供 Tooltip、菜单、Popover、Select 和 Separator 的键盘操作、焦点管理、语义状态与视口避让；`react/ui/` 包装层统一 InnoAgent 的表面、行高、选中态和间距。Radix 是交互实现来源，不是最终视觉规范。优先从 `react/ui/index.ts` 使用项目包装组件，避免业务组件直接拼 Radix 和局部样式。
+当前基础层由 Radix 提供 Tooltip、菜单、Popover、Select 和 Separator 的键盘操作、焦点管理、语义状态与视口避让；`react/ui/` 包装层统一 EasyLearnAgent 的表面、行高、选中态和间距。Radix 是交互实现来源，不是最终视觉规范。优先从 `react/ui/index.ts` 使用项目包装组件，避免业务组件直接拼 Radix 和局部样式。
 
 ## 视觉基础
 
