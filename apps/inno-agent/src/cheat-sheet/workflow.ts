@@ -27,7 +27,7 @@ type Inputs = { name?: string; course?: string; scope: string; selections: Selec
 type Topic = { title: string; core: string; detail: string; example?: string; sources: string[]; optional: boolean };
 type Finding = { title: string; reason: string; sources: string[] };
 type ConflictOption = { claim: string; condition: string; source: string; quote: string };
-type PossibleConflict = { issue: string; candidates: Array<{ claim: string; condition?: string; source?: string }> };
+type PossibleConflict = { preferredCandidate?: number; issue: string; candidates: Array<{ claim: string; condition?: string; source?: string }> };
 type Conflict = Finding & { options?: [ConflictOption, ConflictOption]; selected?: 0 | 1 | 2 | "omit"; exam?: ConflictOption; possible?: PossibleConflict };
 type ConflictReview = { status: "clear" } | { status: "conflict" | "uncertain"; issue: string };
 type Draft = {
@@ -223,7 +223,7 @@ function webDraftBody(draft: Draft, name: string | undefined, sources: Source[],
 				draft.showSourceLines !== false && locations.length > 0 && `相关出处：${locations.join("；")}`,
 				...options.map(({ claim, condition, source }) => {
 					const reference = source && where.get(source);
-					return `- 候选说法：${[claim, condition, reference].filter(Boolean).join(" · ")}`;
+					return `- ${conflict.possible?.candidates[conflict.possible.preferredCandidate ?? -1]?.claim === claim ? "学生选用（待核验）" : "候选说法"}：${[claim, condition, reference].filter(Boolean).join(" · ")}`;
 				}),
 			];
 		}),
@@ -516,6 +516,27 @@ export class CheatSheetWorkflow {
 				if (typeof request.instruction !== "string" || !request.instruction.trim() || request.instruction.length > 5000
 					|| request.version !== this.state.draft?.version) return invalid("请基于当前草稿提交修改要求");
 				return this.content(request.instruction);
+			case "reviewPreference": {
+				const { draft, inputs, sources } = this.state;
+				if (!this.web || !draft || request.version !== draft.version) return invalid("请基于当前草稿提交修改要求");
+				const next = { ...draft, version: randomUUID() };
+				if (typeof request.showSourceLines === "boolean") {
+					next.showSourceLines = request.showSourceLines;
+				} else {
+					const { index, candidate } = request;
+					const conflict = typeof index === "number" ? draft.conflicts[index] : undefined;
+					if (!conflict?.possible || conflict.selected !== undefined || typeof candidate !== "number"
+						|| !conflict.possible.candidates[candidate]) return invalid("请核对当前候选说法");
+					// A student may prefer an unverified claim without converting it into verified evidence.
+					next.conflicts = draft.conflicts.map(entry => entry === conflict
+						? { ...entry, possible: { ...conflict.possible!, preferredCandidate: candidate } } : entry);
+				}
+				if (webDraftBody(next, inputs.name, sources, this.state.gaps) === await this.savedMarkdown(draft.version))
+					return invalid("当前 Markdown 已是该状态");
+				await this.save({ ...this.state, draft: next, confirmed: undefined, reviewed: undefined, error: undefined,
+					draftHistory: [...(this.state.draftHistory ?? []), { draft: next, inputs, sources: sources.map(({ id, where }) => ({ id, where })) }] });
+				return;
+			}
 			case "chooseConflict": return this.chooseConflict(request);
 			case "layout":
 				return this.layout(request);
@@ -701,7 +722,7 @@ export class CheatSheetWorkflow {
 			// Decisions are carried from saved state. Model proposals cannot replace them.
 			const retained = draft?.conflicts.filter((conflict) => conflict.options || conflict.possible) ?? [];
 			const proposed = next.conflicts.filter((entry) => !retained.some((before) =>
-				entry.title.trim() === before.title.trim() && (before.selected === "omit" || (entry.possible && !before.possible)
+				entry.title.trim() === before.title.trim() && (before.selected === "omit" || before.possible?.preferredCandidate !== undefined || (entry.possible && !before.possible)
 					|| (isDeepStrictEqual(entry.options, before.options) && isDeepStrictEqual(entry.exam, before.exam)
 						&& isDeepStrictEqual(entry.possible, before.possible)))));
 			next.conflicts = [...retained.filter((before) => !proposed.some((entry) =>
@@ -847,6 +868,9 @@ export class CheatSheetWorkflow {
 				next.learningTopics = next.learningTopics?.filter((topic) => !restored.has(topic));
 				namedSources = namedSources.filter((source) => !source.id.startsWith("W") || hasWikiCitation(source));
 			}
+			// Regeneration can return different metadata but identical rendered Markdown.
+			if (this.web && draft && webDraftBody(next, inputs.name, namedSources, this.state.gaps) === await this.savedMarkdown(draft.version))
+				throw new CheatSheetError("本次改稿没有改变 Markdown 正文，已保留原稿", "DRAFT_UNCHANGED");
 			const alreadyReviewed = !this.web && draft !== undefined && draft.version === reviewed;
 			const reprint = alreadyReviewed && !draftIssue(next) && !unresolved(next);
 			await this.save({ ...this.state, sources: namedSources, draft: next, draftHistory: [...(this.state.draftHistory ?? []), { draft: next, inputs, sources: namedSources.map(({ id, where }) => ({ id, where })) }], reviewed: alreadyReviewed ? next.version : undefined,
