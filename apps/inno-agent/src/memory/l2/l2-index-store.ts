@@ -336,10 +336,11 @@ export class L2IndexStore {
 		}
 	}
 
-	readWikiVectors(version: string): StoredWikiVector[] {
+	readWikiVectors(version: string, paths?: readonly string[]): StoredWikiVector[] {
 		return this.db.prepare(`SELECT v.path, v.heading, v.excerpt, v.content_hash, v.dimensions, v.embedding, p.title, p.source_ids
 			FROM wiki_vectors v JOIN pages p ON p.path = v.path AND p.content_hash = v.content_hash
-			WHERE v.version = ? ORDER BY v.path, v.ordinal`).all(version).map((row) => {
+			WHERE v.version = ? ${paths ? "AND v.path IN (SELECT value FROM json_each(?))" : ""}
+			ORDER BY v.path, v.ordinal`).all(version, ...(paths ? [JSON.stringify(paths)] : [])).map((row) => {
 			const bytes = row.embedding;
 			if (!(bytes instanceof Uint8Array) || bytes.length !== Number(row.dimensions) * Float32Array.BYTES_PER_ELEMENT) {
 				throw new Error("Invalid stored Wiki embedding");

@@ -9,6 +9,7 @@ import {
 import { NAVIGATION_HISTORY_CHANGE_EVENT, syncNavigationHistory } from "../../stores/navigation-history.js";
 import { MessageBubble } from "../chat/MessageBubble.js";
 import { MarkdownArtifact } from "../MarkdownArtifact.js";
+import { downloadBlob } from "../markdown/shared.js";
 import { Button, Input, SegmentedControl, Spinner, Textarea } from "../ui/index.js";
 import "./workbench.css";
 
@@ -329,6 +330,9 @@ function ReviewSheet({ id, record, onRecord }: RecordProps) {
 				<section className="sheet-markdown">
 					<header className="sheet-panel-title flex flex-wrap justify-between gap-2">
 						<h3>Markdown 预览</h3>
+						<Button size="sm" variant="secondary" onClick={() => downloadBlob(
+							`${record.name || "cheat-sheet"}.md`, new Blob([draft.markdown], { type: "text/markdown;charset=utf-8" }),
+						)}>下载 Markdown</Button>
 						<span role="status" className="text-[var(--inno-text-muted)]">{record.phase === "print" ? "Markdown 已保存，正在排版并验页…"
 							: status || (busy ? "正在更新…" : "已保存")}</span>
 					</header>

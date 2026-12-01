@@ -3,7 +3,8 @@ import { mkdir, open, rename, stat, unlink } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { basename } from "node:path";
 import type { InnoConfig } from "../../config.js";
-import type { EvidenceResult } from "../../cheat-sheet/evidence.js";
+import { locatedWikiEvidence, wikiCandidateLimit, wikiCandidatesPerTopic, type EvidenceResult } from "../../cheat-sheet/evidence.js";
+import { getL2Memory } from "../../memory/l2/l2-memory.js";
 import { CheatSheetError, makeContentModel } from "../../cheat-sheet/model.js";
 import { printPdf, type PrintSettings } from "../../cheat-sheet/print.js";
 import { readReviewMessages, reviewTurn } from "../../cheat-sheet/review-agent.js";
@@ -133,13 +134,40 @@ export function createCheatSheetRoutes(paths: RuntimePaths, getConfig: () => Inn
 
 	async function openWorkflow(dir: string) {
 		const workflow = new CheatSheetWorkflow(dir, paths.workspaceDir, {
-			generate: async (prompt, onText) => (await makeContentModel(paths.configDir, dir, getConfig()))(prompt, onText),
-			evidence: async (request) => {
+			generate: async (...args) => (await makeContentModel(paths.configDir, dir, getConfig()))(...args),
+			evidence: async (request, deadline) => {
 				const memory = getConfig().memory;
 				const l1 = memory?.l1Enabled !== false;
 				const l2 = memory?.l2Enabled !== false;
-				if (!l1 && !l2) return { learning: [], wiki: [] };
-				return worker<EvidenceResult>({ action: "evidence", path: paths.dataDir, data: { ...request, l1, l2 } });
+				if (!l2 && (!l1 || request.wikiMode === "keyword")) return { learning: [], wiki: [] };
+				const l2Memory = l2 && request.wikiMode === "scope" ? getL2Memory(paths.l2DataDir) : undefined;
+				if (l2Memory?.vectorEnabled) void l2Memory.backfill().catch(() => logger.debug("Cheat Sheet Wiki backfill unavailable"));
+				const evidence = await worker<EvidenceResult>({ action: "evidence", path: paths.dataDir,
+					data: { ...request, l1: l1 && request.wikiMode !== "keyword", l2 } }, deadline);
+				if (!l2Memory || !evidence.scopes) return evidence;
+				const timeout = AbortSignal.timeout(8_000);
+				const signal = deadline ? AbortSignal.any([deadline, timeout]) : timeout;
+				const queries = evidence.scopes.flatMap(({ course, pages, queries }) =>
+					queries.map(({ topic, query }) => ({ course, pages, topic, query }))).slice(0, wikiCandidateLimit);
+				const matches = await Promise.all(queries.map(async ({ course, pages, topic, query }) => {
+					const { status, hits } = await l2Memory.searchScopedVector(query, pages, wikiCandidatesPerTopic, signal);
+					logger.debug({ via: "vector", status, hits: hits.length }, "Cheat Sheet Wiki retrieval");
+					return hits.map(({ path, heading, contentHash, sourceIds, text, score }) =>
+						locatedWikiEvidence({ path, heading, contentHash, course, via: "vector", score }, sourceIds, topic, text));
+				}));
+				// Give each matching topic a first candidate before a second or third.
+				const wiki = Array.from({ length: wikiCandidatesPerTopic }, (_, rank) => rank).flatMap((rank) => matches.flatMap((hits) => hits[rank] ? [hits[rank]] : [])).slice(0, wikiCandidateLimit);
+				return { learning: evidence.learning, wiki };
+			},
+			validateWiki: async (wiki, signal) => {
+				if (getConfig().memory?.l2Enabled === false) return [];
+				const vector = wiki.flatMap(({ id, location }) => location?.via === "vector" ? [{ id, ...location }] : []);
+				const [archived, current] = await Promise.all([
+					worker<string[]>({ action: "validateWiki", path: paths.dataDir, data: wiki }, signal),
+					vector.length ? getL2Memory(paths.l2DataDir).revalidateVectorHits(vector) : [],
+				]);
+				const currentIds = new Set(current.map(({ id }) => id));
+				return archived.filter((id) => !vector.some((entry) => entry.id === id) || currentIds.has(id));
 			},
 			print: (content, settings, size) => printPdf(process.env.CHEAT_SHEET_CHROME
 				|| (process.platform === "darwin" ? macChrome : "chromium"), content, settings, size, { checkOverflow: true, annotateInvalidMath: true }),

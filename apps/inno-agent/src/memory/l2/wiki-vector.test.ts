@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { writeText } from "../../storage/file-store.js";
+import { readWikiPageHash } from "./l2-indexer.js";
 import { L2Memory } from "./l2-memory.js";
 import { createL2Tools } from "./l2-tools.js";
 import { splitWikiSections } from "./structural-chunker.js";
@@ -132,6 +133,38 @@ describe("Wiki embedding lifecycle", () => {
 		const disabledTool = createL2Tools(root, () => false, memory).find(({ name }) => name === "l2_query")!;
 		expect((await disabledTool.execute("call", { query: QUERY }, undefined, undefined, {} as never)).details)
 			.toMatchObject({ disabled: true });
+	});
+
+	it("limits scoring before Top K and distinguishes partial coverage, miss, failure and disabled", async () => {
+		const missing = "wiki/missing.md";
+		writePage(TCP, "## 慢启动\n从小窗口起步。");
+		writePage(DB, "## 慢启动\n异课程同词。");
+		writePage(missing, "## 计时\n缺失段落。");
+		const original = vi.mocked(fetch).getMockImplementation()!;
+		let failure = false;
+		serve = (inputs) => inputs.map((input) => input.includes("从小窗口起步") ? [4, 3, 0]
+			: /慢启动|发得少/.test(input) ? [3, 4, 0] : [0, 0, 1]);
+		vi.mocked(fetch).mockImplementation(async (url, args) => {
+			if ((url as URL).pathname === "/api/embed" && (failure || String(args?.body).includes("缺失段落"))) {
+				return Response.json({ error: "embedding unavailable" }, { status: 404 });
+			}
+			return original(url, args);
+		});
+		await memory.backfill();
+		await vi.waitFor(async () => expect(await vectorRows()).toHaveLength(2));
+		const page = async (path: string) => ({ path, contentHash: (await readWikiPageHash(root, path))!, sourceIds: ["l2src_test"], indexable: true });
+		const tcp = await page(TCP);
+		const scope = [tcp, await page(missing)];
+		expect(await memory.searchVector(QUERY, 1)).toMatchObject([{ path: DB }]);
+		expect(await memory.searchScopedVector(QUERY, scope, 1)).toMatchObject({ status: "partial", hits: [{ path: TCP, score: 0.96 }] });
+		expect(await memory.searchScopedVector(QUERY, [scope[1]])).toEqual({ status: "unindexed", hits: [] });
+		expect(await memory.searchScopedVector("古典芭蕾", [tcp])).toEqual({ status: "ready", hits: [] });
+		expect(await memory.searchScopedVector(QUERY, [])).toEqual({ status: "ready", hits: [] });
+		expect(await memory.searchScopedVector(QUERY, [tcp], 3, AbortSignal.abort())).toEqual({ status: "timeout", hits: [] });
+		failure = true;
+		expect(await memory.searchScopedVector(QUERY, [tcp])).toEqual({ status: "unavailable", hits: [] });
+		const disabled = new L2Memory(root, null);
+		expect(await disabled.searchScopedVector(QUERY, [tcp])).toEqual({ status: "disabled", hits: [] });
 	});
 
 	it("reviews a single batch of at most three candidates and only publishes approved quotes", async () => {

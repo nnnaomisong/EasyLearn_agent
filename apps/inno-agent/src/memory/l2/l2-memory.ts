@@ -24,6 +24,8 @@ import { isWikiContentPath } from "./wiki-page-files.js";
 import { rankWikiVectors, type WikiVectorHit } from "./wiki-vector-search.js";
 
 const EMBEDDING_BATCH_SIZE = 8;
+type ScopedVectorPage = { path: string; contentHash: string; sourceIds: string[]; indexable: boolean };
+type VectorSearch = { hits: WikiVectorHit[]; status: "ready" | "partial" | "unindexed" | "disabled" | "unavailable" | "timeout" };
 
 export class L2Memory {
 	private store: L2IndexStore | null = null;
@@ -189,19 +191,37 @@ export class L2Memory {
 
 	/** null signals legacy fallback. An empty array is a successful search with insufficient evidence. */
 	async searchVector(query: string, limit = 3): Promise<WikiVectorHit[] | null> {
+		const result = await this.findWikiVectors(query, limit);
+		return result.status === "ready" ? result.hits : null;
+	}
+
+	searchScopedVector(query: string, pages: readonly ScopedVectorPage[], limit = 3, signal?: AbortSignal): Promise<VectorSearch> {
+		return this.findWikiVectors(query, limit, pages, signal);
+	}
+
+	private async findWikiVectors(query: string, limit: number, pages?: readonly ScopedVectorPage[], signal?: AbortSignal): Promise<VectorSearch> {
 		const embeddings = this.embeddings;
-		if (!embeddings || !query.trim()) return null;
+		if (!embeddings || !query.trim()) return { hits: [], status: "disabled" };
+		const scope = pages && new Map(pages.filter(({ indexable }) => indexable).map((page) => [page.path, page]));
+		if (scope?.size === 0) return { hits: [], status: "ready" };
 		const started = performance.now();
 		try {
+			signal?.throwIfAborted();
 			const store = await this.ensureStore();
-			if (!store?.hasWikiVectors()) return null;
-			const version = await embeddings.version();
-			if (this.store !== store || !store.hasWikiVectors(version)) return null;
-			const [vector] = await embeddings.embed([query], version);
-			if (this.store !== store) return null;
+			if (!store) return { hits: [], status: "unavailable" };
+			if (!store.hasWikiVectors()) return { hits: [], status: "unindexed" };
+			const version = await embeddings.version(signal);
+			if (this.store !== store || !store.hasWikiVectors(version)) return { hits: [], status: "unindexed" };
+			const [vector] = await embeddings.embed([query], version, signal);
+			if (this.store !== store) return { hits: [], status: "unavailable" };
 			// Read after embedding so a concurrent edit or removal cannot reuse a pre-request snapshot.
-			const rows = store.readWikiVectors(version);
-			if (!rows.length) return null;
+			const rows = store.readWikiVectors(version, scope && [...scope.keys()]).filter((row) => {
+				if (!scope) return true;
+				const page = scope.get(row.path);
+				return page?.contentHash === row.contentHash && page.sourceIds.length === row.sourceIds.length
+					&& row.sourceIds.every((id) => page.sourceIds.includes(id));
+			});
+			if (!rows.length) return { hits: [], status: "unindexed" };
 			const hits: WikiVectorHit[] = [];
 			const diskHashes = new Map<string, string | null>();
 			for (const hit of rankWikiVectors(vector, rows, embeddings.minScore)) {
@@ -209,13 +229,15 @@ export class L2Memory {
 				if (diskHashes.get(hit.path) === hit.contentHash) hits.push(hit);
 				if (hits.length >= limit) break;
 			}
-			if (this.store !== store) return null;
+			if (this.store !== store) return { hits: [], status: "unavailable" };
 			const current = hits.filter((hit) => store.getIndexState(hit.path)?.contentHash === hit.contentHash);
+			const partial = scope && (new Set(rows.map(({ path }) => path)).size < scope.size
+				|| [...diskHashes].some(([path, hash]) => hash !== scope.get(path)?.contentHash));
 			logger.debug({ ms: Math.round(performance.now() - started), hits: current.length }, "[L2] Wiki vector search");
-			return current;
+			return { hits: current, status: partial ? "partial" : "ready" };
 		} catch {
 			logger.debug({ ms: Math.round(performance.now() - started) }, "[L2] Wiki vector search unavailable; using legacy retrieval");
-			return null;
+			return { hits: [], status: signal?.aborted ? "timeout" : "unavailable" };
 		}
 	}
 

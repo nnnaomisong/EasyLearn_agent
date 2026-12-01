@@ -3,9 +3,9 @@ import { writeJson } from "../storage/file-store.js";
 import { DocumentParseError, parseDocument } from "../memory/l2/document-parser.js";
 
 import { readOfficeText } from "./office-source.js";
-import { collectCheatEvidence, type EvidenceRequest } from "./evidence.js";
+import { collectCheatEvidence, validateCheatWiki, type WikiEvidence, type EvidenceRequest } from "./evidence.js";
 
-type Task = { path: string } & ({ action: "parse" | "office" } | { action: "save"; data: unknown } | { action: "evidence"; data: EvidenceRequest });
+type Task = { path: string } & ({ action: "parse" | "office" } | { action: "save"; data: unknown } | { action: "evidence"; data: EvidenceRequest } | { action: "validateWiki"; data: WikiEvidence[] });
 const task = workerData as Task;
 // The existing parser and atomic writer use synchronous metadata/IO internally.
 try {
@@ -14,6 +14,8 @@ try {
 		parentPort!.postMessage({ ok: true });
 	} else if (task.action === "office") {
 		parentPort!.postMessage({ ok: true, data: await readOfficeText(task.path) });
+	} else if (task.action === "validateWiki") {
+		parentPort!.postMessage({ ok: true, data: await validateCheatWiki(task.path, task.data) });
 	} else if (task.action === "evidence") {
 		parentPort!.postMessage({ ok: true, data: await collectCheatEvidence(task.path, task.data) });
 	} else {

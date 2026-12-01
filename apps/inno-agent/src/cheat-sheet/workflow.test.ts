@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promise
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { EvidenceRequest, EvidenceResult, WikiEvidence } from "./evidence.js";
 import { CheatSheetError } from "./model.js";
 import { CheatSheetWorkflow, defaultSettings } from "./workflow.js";
 
@@ -48,7 +49,8 @@ afterEach(async () => {
 	await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
-async function setup(print = vi.fn(async () => pdf()), course?: string, web = false) {
+async function setup(print = vi.fn(async () => pdf()), course?: string, web = false,
+	validateWiki?: (wiki: WikiEvidence[]) => Promise<string[]>) {
 	const root = await mkdtemp(resolve(tmpdir(), "cheat-workflow-test-"));
 	dirs.push(root);
 	await writeFile(resolve(root, "AVL.pdf"), pdf());
@@ -65,11 +67,11 @@ async function setup(print = vi.fn(async () => pdf()), course?: string, web = fa
 		}
 		return prompt.startsWith("复核 Cheat Sheet 改稿") ? { topics: [], status: "clear" } : base;
 	});
-	const evidence = vi.fn(async () => web && !course ? { learning: [], wiki: [] } : ({
+	const evidence = vi.fn(async (_request?: Omit<EvidenceRequest, "l1" | "l2">, _signal?: AbortSignal): Promise<EvidenceResult> => web && !course ? { learning: [], wiki: [] } : ({
 		learning: [{ topic: "AVL 旋转", id: "ev1", event: "e1", kind: "self_report", concept: "avl", result: "partial" }],
 		wiki: [{ topics: ["AVL 旋转"], id: "W1", where: "Wiki AVL", sourceIds: ["ref1"], text: "LR 先左旋再右旋" }],
 	}));
-	const deps = { generate, print, evidence };
+	const deps = { generate, print, evidence, validateWiki };
 	const workflow = new CheatSheetWorkflow(root, root, deps, web);
 	await workflow.initialize();
 	await workflow.dispatch({ action: "read", name: web ? "复习" : undefined, scope: "旋转", course, settings: defaultSettings,
@@ -105,6 +107,7 @@ describe("Cheat Sheet workflow", () => {
 		await expect(duplicate).rejects.toThrow("已有草稿");
 		await complete;
 		expect(deps.generate).toHaveBeenCalledTimes(1);
+		expect(deps.generate).toHaveBeenCalledWith(expect.any(String), expect.any(Function), undefined, "initial-web-draft");
 		expect(resumed.view()).toMatchObject({ sourceCount: 2, preview: { valid: true } });
 		expect(await resumed.uploads()).toBeUndefined();
 	});
@@ -910,6 +913,59 @@ describe("Cheat Sheet workflow", () => {
 		expect(await workflow.savedMarkdown(workflow.view().draft?.version)).toContain("按插入路径选择单旋或双旋。");
 		expect(workflow.view().wikiSources).toEqual([]);
 	});
+
+	it.each(["rejected", "miss", "stale", "audit unavailable", "no usable evidence", "stale at save"] as const)(
+		"preserves independent topics and falls back after %s", async (scenario) => {
+			const validate = vi.fn(async (wiki: WikiEvidence[]) => wiki
+				.filter(({ location }) => scenario !== "stale" || location?.heading !== "相近但错误").map(({ id }) => id));
+			const { workflow, deps } = await setup(undefined, "数据结构", true, validate);
+			const first = (await deps.generate("fixture")).topics[0];
+			const second = { ...first, title: "平衡因子", detail: "课件步骤。" };
+			const base = { topics: [first, second], excluded: [], conflicts: [], clarification: "", changes: "" };
+			const wiki = (topic: string, heading: string, via: "vector" | "keyword"): WikiEvidence => ({
+				id: "", where: `Wiki ${heading}`, sourceIds: ["archived"], topics: [topic], text: `${heading}的补充正文。`,
+				location: { course: "数据结构", path: `wiki/${heading}.md`, contentHash: "fixture", heading, via },
+			});
+			deps.evidence.mockImplementation(async (request) => ({
+				learning: [], wiki: request?.wikiMode === "scope" ? [
+					wiki(first.title, "LR 失衡", "vector"),
+					...(scenario === "miss" ? [] : [wiki(second.title, "相近但错误", "vector")]),
+				] : scenario === "no usable evidence" ? [] : [wiki(second.title, "高度差", "keyword")],
+			}));
+			if (scenario === "stale at save") validate.mockResolvedValueOnce(["W1"]).mockResolvedValueOnce(["W3"]).mockResolvedValueOnce(["W3"]);
+			deps.generate.mockImplementation(async (prompt) => {
+				const input = JSON.parse(prompt.split("\n").at(-1)!);
+				if (input.wikiChecks) {
+					if (scenario === "audit unavailable") throw new Error("review unavailable");
+					expect(input.wikiChecks.every((item: { originals: { id: string }[] }) => item.originals[0].id === "S1:P1")).toBe(true);
+					return { topics: [], accepted: input.wikiChecks.filter((item: { detail: string }) =>
+						scenario === "stale" || !item.detail.includes("相近但错误")).map((item: { index: number }) => item.index) };
+				}
+				if (!input.baseDraft) return base;
+				return { ...base, topics: input.baseDraft.topics.map((topic: typeof first) => {
+					const candidate = (input.evidence.wiki as WikiEvidence[]).find(({ topics }) => topics.includes(topic.title));
+					return candidate ? { ...topic, detail: `${topic.detail} ${candidate.text}`, sources: [...topic.sources, candidate.id] } : topic;
+				}) };
+			});
+			await workflow.dispatch({ action: "generate" });
+			const { draft, confirmed, wikiSources } = workflow.view();
+			const markdown = await workflow.savedMarkdown(draft!.version);
+			expect(markdown).toContain("课件步骤。");
+			expect(markdown).not.toContain("相近但错误");
+			if (scenario === "audit unavailable") {
+				expect(deps.evidence).toHaveBeenCalledTimes(1);
+				expect(wikiSources).toEqual([]);
+			} else {
+				expect(deps.evidence).toHaveBeenNthCalledWith(2, expect.objectContaining({ wikiMode: "keyword", topics: [second.title] }), expect.any(AbortSignal));
+				expect(wikiSources.map(({ where }) => where)).toEqual([
+					...(scenario === "stale at save" ? [] : ["Wiki LR 失衡"]),
+					...(scenario === "no usable evidence" ? [] : ["Wiki 高度差"]),
+				]);
+				expect(markdown?.includes("高度差的补充正文")).toBe(scenario !== "no usable evidence");
+				expect(markdown?.includes("LR 失衡的补充正文")).toBe(scenario !== "stale at save");
+			}
+			await expect(workflow.deliver(confirmed!, true)).resolves.toEqual(pdf());
+		});
 
 	it("discards contradictory Wiki detail and retains the source-backed answer", async () => {
 		const { workflow, deps } = await setup(undefined, "数据结构", true);

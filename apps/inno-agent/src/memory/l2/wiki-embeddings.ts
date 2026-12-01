@@ -28,7 +28,7 @@ export class WikiEmbeddings {
 		this.model = model.split("/").at(-1)?.includes(":") ? model : `${model}:latest`;
 	}
 
-	private async request(path: string, body?: object): Promise<unknown> {
+	private async request(path: string, body?: object, signal?: AbortSignal): Promise<unknown> {
 		const url = new URL(path, this.baseUrl);
 		if (url.protocol !== "http:" || !["127.0.0.1", "[::1]", "localhost"].includes(url.hostname)) {
 			throw new Error("Wiki embeddings require a local Ollama endpoint");
@@ -40,7 +40,7 @@ export class WikiEmbeddings {
 				headers: body ? { "Content-Type": "application/json" } : undefined,
 				body: body ? JSON.stringify(body) : undefined,
 				redirect: "error",
-				signal: AbortSignal.timeout(this.timeoutMs),
+				signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) : AbortSignal.timeout(this.timeoutMs),
 			});
 		} catch (error) {
 			const cause = error instanceof Error ? error.cause as { code?: string } | undefined : undefined;
@@ -58,15 +58,15 @@ export class WikiEmbeddings {
 	}
 
 	/** A tag can be re-pulled in place. Include the installed model's digest. */
-	async version(): Promise<string> {
-		const result = await this.request("/api/tags") as { models?: Array<{ name: string; digest: string }> };
+	async version(signal?: AbortSignal): Promise<string> {
+		const result = await this.request("/api/tags", undefined, signal) as { models?: Array<{ name: string; digest: string }> };
 		const model = result.models?.find((entry) => entry.name === this.model);
 		if (!model?.digest) throw new Error("Ollama embedding model is not installed");
 		return `${WIKI_VECTOR_CHUNK_VERSION}:${this.model}:${model.digest}`;
 	}
 
-	async embed(input: string[], expectedVersion: string): Promise<Float32Array[]> {
-		const result = await this.request("/api/embed", { model: this.model, input, truncate: false }) as {
+	async embed(input: string[], expectedVersion: string, signal?: AbortSignal): Promise<Float32Array[]> {
+		const result = await this.request("/api/embed", { model: this.model, input, truncate: false }, signal) as {
 			model?: string;
 			embeddings?: unknown;
 		};
@@ -85,7 +85,7 @@ export class WikiEmbeddings {
 			}
 			return vector;
 		});
-		if (await this.version() !== expectedVersion) throw new Error("Ollama embedding model changed during request");
+		if (await this.version(signal) !== expectedVersion) throw new Error("Ollama embedding model changed during request");
 		return vectors;
 	}
 }

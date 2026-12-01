@@ -14,14 +14,15 @@ afterEach(async () => {
 	await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true })));
 });
 
-async function setup(api: string, reasoning: boolean, level?: ModelThinkingLevel, fromDisk = false) {
+async function setup(api: string, reasoning: boolean, level?: ModelThinkingLevel, fromDisk = false,
+	endpoint = { baseUrl: "https://example.invalid/v1", modelId: "selected" }) {
 	const dir = await mkdtemp(join(tmpdir(), "cheat-model-test-"));
 	dirs.push(dir);
-	const model = { id: "selected", name: "Selected", reasoning, input: ["text"] as ["text"], contextWindow: 32_000, maxTokens: 8192 };
+	const model = { id: endpoint.modelId, name: "Selected", reasoning, input: ["text"] as ["text"], contextWindow: 32_000, maxTokens: 8192 };
 	const config: InnoConfig = {
 		defaultProvider: "cheat-fixture", defaultModel: model.id,
 		providers: { "cheat-fixture": {
-			baseUrl: "https://example.invalid/v1", apiKey: "fixture", api,
+			baseUrl: endpoint.baseUrl, apiKey: "fixture", api,
 			models: [{ ...model, id: "other", thinkingLevel: "medium" }, { ...model, thinkingLevel: level }],
 		} },
 	};
@@ -52,6 +53,37 @@ it.each([
 		expect(complete).toHaveBeenCalledOnce();
 		expect(completeSimple).not.toHaveBeenCalled();
 	}
+});
+
+it("constrains Ollama's initial Web draft fields and leaves subsequent requests unchanged", async () => {
+	const { generate, complete } = await setup("openai-completions", false, undefined, false, {
+		baseUrl: "http://127.0.0.1:11434/v1", modelId: "qwen3:1.7b",
+	});
+	await generate("生成初稿", undefined, undefined, "initial-web-draft");
+	await generate("复核补充");
+	const [[model, , first], [, , second]] = complete.mock.calls;
+	expect(await first?.onPayload?.({ stream: true }, model)).toMatchObject({
+		stream: true,
+		response_format: {
+			type: "json_schema",
+			json_schema: { schema: { properties: {
+				topics: { items: {
+					required: ["title", "core", "detail", "sources", "optional"],
+					properties: { detail: { type: "string" }, optional: { type: "boolean" }, example: { type: "string" } },
+				} },
+				conflicts: { items: { properties: { options: { type: "array" }, exam: { type: "object" } } } },
+			} } },
+		},
+	});
+	expect(second?.onPayload).toBeUndefined();
+});
+
+it("keeps the existing request for a remotely hosted Qwen initial draft", async () => {
+	const { generate, complete } = await setup("openai-completions", false, undefined, false, {
+		baseUrl: "https://example.invalid/v1", modelId: "qwen3:1.7b",
+	});
+	await generate("生成初稿", undefined, undefined, "initial-web-draft");
+	expect(complete.mock.calls[0][2]?.onPayload).toBeUndefined();
 });
 
 it("retries only the timed-out request with a fresh signal and a longer deadline", async () => {

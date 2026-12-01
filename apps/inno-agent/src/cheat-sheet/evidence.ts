@@ -1,24 +1,37 @@
 import { basename, extname, resolve } from "node:path";
 import { collectLearningEvidence } from "../memory/learner/evidence.js";
 import { loadProfile, loadRecentEvents } from "../memory/learner/profile-store.js";
+import { contentHashOf } from "../memory/l2/l2-indexer.js";
+import { splitWikiSections } from "../memory/l2/structural-chunker.js";
+import { isWikiContentPath } from "../memory/l2/wiki-page-files.js";
 import { readManifest } from "../memory/l2/manifest-store.js";
 import { readWikiFrontmatterArray } from "../memory/l2/wiki-page-model-view.js";
 import { readTextAsync } from "../storage/file-store.js";
 import { resolveContainedPathAsync } from "../utils/path-safety.js";
 
 type TopicContext = { title: string; pages: Array<{ text: string; peers: string[] }> };
-export type EvidenceRequest = { course: string; topics: string[]; l1: boolean; l2: boolean; contexts?: TopicContext[] };
-export type EvidenceResult = Awaited<ReturnType<typeof collectCourseEvidence>>;
+export type EvidenceRequest = { course: string; topics: string[]; l1: boolean; l2: boolean; contexts?: TopicContext[]; wikiMode?: "scope" | "keyword" };
+export type WikiLocation = { path: string; heading: string; contentHash: string; course: string; via: "vector" | "keyword"; score?: number };
+export type WikiEvidence = { id: string; where: string; sourceIds: string[]; topics: string[]; text: string; location?: WikiLocation };
+export type WikiPageScope = { path: string; contentHash: string; sourceIds: string[]; indexable: boolean };
+export type WikiScope = { course: string; queries: Array<{ topic: string; query: string }>; pages: WikiPageScope[] };
+export type EvidenceResult = { learning: Awaited<ReturnType<typeof collectCourseEvidence>>["learning"]; wiki: WikiEvidence[]; scopes?: WikiScope[] };
+export const wikiCandidateLimit = 8;
+export const wikiCandidatesPerTopic = 3;
+
+export function locatedWikiEvidence(location: WikiLocation, sourceIds: string[], topic: string, text: string): WikiEvidence {
+	return { id: "", where: `Wiki ${location.path} · ${location.heading}`, sourceIds, topics: [topic], text: text.slice(0, 2200), location };
+}
 const topicName = (text: string) => text.replace(/^\d+(?:\.\d+)*[.、\s]+/, "").split(/——|：/)[0];
 const key = (text: string) => text.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
 
 const userEntries = (dir: string) => readManifest(dir).filter((entry) =>
 	entry.status === "indexed" && entry.source.origin === "user_upload");
 
-async function collectCourseEvidence(data: string, request: EvidenceRequest, scoped = false) {
+async function collectCourseEvidence(data: string, request: EvidenceRequest) {
 	const course = key(request.course);
 	const learning: Array<{ topic: string; concept: string; event: string; id: string; kind: string; result: string; note?: string }> = [];
-	const wiki: Array<{ id: string; where: string; sourceIds: string[]; topics: string[]; text: string }> = [];
+	const wiki: WikiEvidence[] = [];
 	if (!course) return { learning, wiki };
 	if (request.l1) {
 		const dir = resolve(data, "learner");
@@ -43,28 +56,10 @@ async function collectCourseEvidence(data: string, request: EvidenceRequest, sco
 	}
 	if (request.l2) {
 		const dir = resolve(data, "l2");
-		const entries = userEntries(dir).filter((entry) => entry.tags.some((tag) => key(tag) === course));
-		const entryIds = new Set(entries.map((entry) => entry.id));
-		const candidates = [...new Set(entries.flatMap((entry) => entry.wikiPages))].slice(0, 120);
-		for (const candidate of candidates) {
-			const path = await resolveContainedPathAsync(resolve(dir, "wiki"), resolve(dir, candidate));
-			if (!path) continue;
-			const content = await readTextAsync(path);
-			const ids = readWikiFrontmatterArray(content, "source_ids");
-			if (!ids.length || ids.some((id) => !entryIds.has(id))) continue;
-			const text = content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "");
-			const topics = request.topics.filter((topic) => key(topicName(topic)).length >= 3 && key(text).includes(key(topicName(topic))));
-			if (scoped) {
-				const blocks = text.split(/\r?\n(?=#{1,6}\s)|(?:\r?\n){2,}/);
-				for (const topic of topics) {
-					const excerpt = blocks.filter((block) => key(block).includes(term(topic))).join("\n\n").slice(0, 2200);
-					if (key(excerpt).includes(term(topic))) {
-						wiki.push({ id: `W${wiki.length + 1}`, where: `Wiki ${candidate}`, sourceIds: ids, topics: [topic], text: excerpt });
-					}
-					if (wiki.length >= 8) break;
-				}
-			} else if (topics.length) wiki.push({ id: `W${wiki.length + 1}`, where: `Wiki ${candidate}`, sourceIds: ids, topics, text: text.slice(0, 2200) });
-			if (wiki.length >= 8) break;
+		for await (const { path, sourceIds, body } of archivedWikiPages(dir, course)) {
+			const topics = request.topics.filter((topic) => term(topic).length >= 3 && key(body).includes(term(topic)));
+			if (topics.length) wiki.push({ id: `W${wiki.length + 1}`, where: `Wiki ${path}`, sourceIds, topics, text: body.slice(0, 2200) });
+			if (wiki.length >= wikiCandidateLimit) break;
 		}
 	}
 	return { learning, wiki };
@@ -73,6 +68,37 @@ async function collectCourseEvidence(data: string, request: EvidenceRequest, sco
 const term = (text: string) => key(topicName(text));
 const generic = new Set(["排序", "索引", "查询", "搜索", "树", "图", "概述", "基础", "复习", "重点", "算法", "计算", "设计"]);
 const specific = (text: string) => text.length >= 3 && !generic.has(text);
+
+async function* archivedWikiPages(dir: string, course: string, candidates?: Set<string>) {
+	const entries = userEntries(dir).filter((entry) => entry.tags.some((tag) => key(tag) === course));
+	const entryIds = new Set(entries.map((entry) => entry.id));
+	const paths = [...new Set(entries.flatMap((entry) => entry.wikiPages))];
+	for (const path of (candidates ? paths.filter((item) => candidates.has(item)) : paths.slice(0, 120))) {
+		if (!isWikiContentPath(path)) continue;
+		const file = await resolveContainedPathAsync(resolve(dir, "wiki"), path.slice("wiki/".length));
+		if (!file) continue;
+		const content = await readTextAsync(file);
+		const sourceIds = readWikiFrontmatterArray(content, "source_ids");
+		if (!sourceIds.length || sourceIds.some((id) => !entryIds.has(id))) continue;
+		yield { path, sourceIds, contentHash: contentHashOf(content),
+			body: content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "") };
+	}
+}
+
+export async function validateCheatWiki(data: string, wiki: WikiEvidence[]) {
+	const valid = new Set<string>();
+	const courses = new Set(wiki.flatMap(({ location }) => location ? [location.course] : []));
+	for (const course of courses) {
+		const entries = wiki.filter(({ location }) => location?.course === course);
+		for await (const page of archivedWikiPages(resolve(data, "l2"), course, new Set(entries.map(({ location }) => location!.path)))) {
+			for (const { id, location, sourceIds } of entries) {
+				if (location!.path === page.path && location!.contentHash === page.contentHash
+					&& sourceIds.length === page.sourceIds.length && sourceIds.every((id) => page.sourceIds.includes(id))) valid.add(id);
+			}
+		}
+	}
+	return [...valid];
+}
 
 function mentions(text: string, name: string) {
 	if (!/^[a-z0-9]/.test(name)) return key(text).includes(name);
@@ -110,7 +136,7 @@ function topicSections({ title, pages }: TopicContext, courseNames: string[]) {
 	});
 }
 
-export async function collectCheatEvidence(data: string, request: EvidenceRequest) {
+export async function collectCheatEvidence(data: string, request: EvidenceRequest): Promise<EvidenceResult> {
 	if (!request.contexts) return collectCourseEvidence(data, request);
 	const layer = <T>(read: () => T[]): T[] => {
 		try { return read(); } catch { return []; }
@@ -132,8 +158,9 @@ export async function collectCheatEvidence(data: string, request: EvidenceReques
 	}
 	const names = [...courses.keys()];
 	const explicit = key(request.course);
-	const groups = new Map<string, string[]>();
+	const groups = new Map<string, WikiScope["queries"]>();
 	for (const context of request.contexts) {
+		if (!request.topics.includes(context.title)) continue;
 		const sections = topicSections(context, names);
 		if (!sections.length) continue;
 		const normalized = sections.map(key);
@@ -149,18 +176,50 @@ export async function collectCheatEvidence(data: string, request: EvidenceReques
 			: [...new Set([...named, ...supported])];
 		if (candidates.length !== 1) continue;
 		const course = candidates[0];
-		groups.set(course, [...(groups.get(course) ?? []), context.title]);
+		groups.set(course, [...(groups.get(course) ?? []), { topic: context.title, query: `${topicName(context.title)}\n${sections[0]}`.slice(0, 450) }]);
 	}
 	const result: EvidenceResult = { learning: [], wiki: [] };
-	for (const [course, topics] of groups) {
-		// Each layer can independently fail or have no evidence. The legacy
-		// reader still checks exact course, exact topic, and archived sources.
-		for (const [l1, l2] of [[request.l1, false], [false, request.l2]]) {
-			if (!l1 && !l2) continue;
-			const match = await collectCourseEvidence(data, { course, topics, l1, l2 }, true).catch(() => undefined);
-			if (!match) continue;
-			result.learning.push(...match.learning);
-			for (const wiki of match.wiki) result.wiki.push({ ...wiki, id: `W${result.wiki.length + 1}` });
+	const keyword = new Map<string, WikiEvidence[]>();
+	if (request.l2 && request.wikiMode === "scope") result.scopes = [];
+	for (const [course, queries] of groups) {
+		if (request.l1) {
+			const match = await collectCourseEvidence(data, { course, topics: queries.map(({ topic }) => topic), l1: true, l2: false })
+				.catch(() => undefined);
+			if (match) result.learning.push(...match.learning);
+		}
+		if (!request.l2) continue;
+		const pages: WikiPageScope[] = [];
+		try {
+			for await (const { path, contentHash, sourceIds, body } of archivedWikiPages(resolve(data, "l2"), course)) {
+				const sections = splitWikiSections(body, basename(path, extname(path)));
+				if (result.scopes) {
+					pages.push({ path, contentHash, sourceIds, indexable: sections.length > 0 });
+					continue;
+				}
+				for (const { topic } of queries) {
+					const matches = keyword.get(topic) ?? [];
+					if (matches.length >= wikiCandidatesPerTopic) continue;
+					const needle = term(topic);
+					const section = sections.find(({ heading, text }) => needle.length >= 3 && key(`${heading}\n${text}`).includes(needle));
+					if (!section) continue;
+					const item = locatedWikiEvidence({ path, heading: section.heading, contentHash, course, via: "keyword" },
+						sourceIds, topic, key(section.heading).includes(needle) ? section.text : section.text.split(/(?:\r?\n){2,}/)
+							.filter((block) => key(block).includes(needle)).join("\n\n"));
+					matches.push(item);
+					keyword.set(topic, matches);
+				}
+				if (queries.every(({ topic }) => keyword.get(topic)?.length === wikiCandidatesPerTopic)) break;
+			}
+			result.scopes?.push({ course, queries, pages });
+		} catch {
+			// A Wiki read failure leaves the upload-backed draft available.
+		}
+	}
+	for (let rank = 0; rank < wikiCandidatesPerTopic; rank++) {
+		for (const matches of keyword.values()) {
+			if (result.wiki.length === wikiCandidateLimit) return result;
+			const item = matches[rank];
+			if (item) result.wiki.push({ ...item, id: `W${result.wiki.length + 1}` });
 		}
 	}
 	return result;

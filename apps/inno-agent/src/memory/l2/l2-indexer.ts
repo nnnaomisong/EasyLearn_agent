@@ -16,7 +16,7 @@ import { parseFrontmatter } from "./wiki-maintainer.js";
 import type { L2IndexStore, L2PageDoc } from "./l2-index-store.js";
 import { listWikiPagePathsAsync } from "./wiki-page-files.js";
 
-function contentHashOf(s: string): string {
+export function contentHashOf(s: string): string {
 	return createHash("sha256").update(s).digest("hex").slice(0, 16);
 }
 

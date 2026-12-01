@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { writeJson, appendJsonl, writeText, ensureDir } from "../storage/file-store.js";
 import { createLearningEvidenceEvent } from "../memory/learner/evidence.js";
 import { createDefaultProfile } from "../memory/learner/types.js";
-import { collectCheatEvidence } from "./evidence.js";
+import { collectCheatEvidence, validateCheatWiki } from "./evidence.js";
 
 describe("Cheat Sheet memory inputs", () => {
 	it("matches each source section independently and renumbers Wiki excerpts across courses and layers", async () => {
@@ -60,6 +60,47 @@ describe("Cheat Sheet memory inputs", () => {
 			expect((await infer("AVL 左右双旋按平衡因子区分步骤")).learning).toHaveLength(1);
 			expect(await infer("AVL 左右双旋")).toEqual({ learning: [], wiki: [] });
 			expect(await infer("数据结构与数据库都涉及 AVL 左右双旋")).toEqual({ learning: [], wiki: [] });
+		} finally {
+			await rm(data, { recursive: true, force: true });
+		}
+	});
+
+	it("only scopes current same-course archived pages and rechecks keyword sources before saving", async () => {
+		const data = await mkdtemp(resolve(tmpdir(), "inno-cheat-wiki-scope-"));
+		try {
+			for (const [id, course, text] of [
+				["semantic", "数据结构", "## LR 型失衡\n\n左孩子先左旋，再对失衡节点右旋。"],
+				["keyword", "数据结构", "## 平衡因子\n\n比较左右子树的高度。"],
+				["other", "数据库", "## AVL 左右双旋\n\n无关内容。"],
+				["mixed", "数据结构", "## AVL 左右双旋\n\n来源不全属于本课。"],
+				["empty", "数据结构", "## 空页"],
+			]) {
+				appendJsonl(resolve(data, "l2/manifest.jsonl"), {
+					id, status: "indexed", source: { origin: "user_upload" }, tags: [course], wikiPages: [`wiki/${id}.md`],
+				});
+				writeText(resolve(data, `l2/wiki/${id}.md`), `---\nsource_ids: [${id}${id === "mixed" ? ", other" : ""}]\n---\n${text}`);
+			}
+			const contexts = ["AVL 左右双旋", "平衡因子"].map((title) => ({
+				title, pages: [{ text: `数据结构\n${title}\n考点上下文`, peers: [] }],
+			}));
+			const request = { course: "", topics: contexts.map(({ title }) => title), contexts, l1: false, l2: true };
+			const scoped = await collectCheatEvidence(data, { ...request, wikiMode: "scope" });
+			expect(scoped.wiki).toEqual([]);
+			expect(scoped.scopes).toMatchObject([{ course: "数据结构", queries: [
+				{ topic: "AVL 左右双旋", query: expect.stringContaining("考点上下文") }, { topic: "平衡因子" },
+			], pages: [
+				{ path: "wiki/semantic.md", sourceIds: ["semantic"], indexable: true },
+				{ path: "wiki/keyword.md", sourceIds: ["keyword"], indexable: true },
+				{ path: "wiki/empty.md", sourceIds: ["empty"], indexable: false },
+			] }]);
+			const keyword = await collectCheatEvidence(data, { ...request, wikiMode: "keyword" });
+			expect(keyword.wiki).toMatchObject([{ topics: ["平衡因子"], location: { via: "keyword", heading: "平衡因子" } }]);
+			expect(await validateCheatWiki(data, keyword.wiki)).toEqual(["W1"]);
+			writeText(resolve(data, "l2/wiki/keyword.md"), "---\nsource_ids: [keyword]\n---\n## 平衡因子\n改过的内容");
+			expect(await validateCheatWiki(data, keyword.wiki)).toEqual([]);
+			await rm(resolve(data, "l2/wiki/keyword.md"));
+			expect(await validateCheatWiki(data, keyword.wiki)).toEqual([]);
+			expect(await collectCheatEvidence(data, { ...request, wikiMode: "scope", l2: false })).toEqual({ learning: [], wiki: [] });
 		} finally {
 			await rm(data, { recursive: true, force: true });
 		}
