@@ -225,6 +225,10 @@ describe("Cheat Sheet workflow", () => {
 		await restored.dispatch({ action: "chooseConflict", version: omitted, index: 0, option: "reopen" });
 		expect(await restored.savedMarkdown(restored.view().draft!.version)).toContain("可能冲突 · 旋转方向");
 		expect(generate).toHaveBeenCalledTimes(1);
+		await restored.dispatch({ action: "reviewPreference", version: restored.view().draft!.version, index: 0, candidate: 0 });
+		expect(await restored.savedMarkdown(restored.view().draft!.version)).toContain("学生选用（待核验）：先左旋");
+		await restored.dispatch({ action: "reviewPreference", version: restored.view().draft!.version, showSourceLines: false });
+		expect(await restored.savedMarkdown(restored.view().draft!.version)).not.toContain("出处：");
 	});
 
 	it("generates from readable pages without confirmation and includes range uncertainty in the PDF", async () => {
@@ -264,7 +268,11 @@ describe("Cheat Sheet workflow", () => {
 		await expect(workflow.dispatch({ action: "revise", version: initial, instruction: "补充" })).rejects.toThrow();
 		expect(workflow.view().draft!.version).toBe(initial);
 		expect(await workflow.savedMarkdown(initial)).toBe(saved);
-		await workflow.dispatch({ action: "revise", version: initial, instruction: "压缩" });
+		await expect(workflow.dispatch({ action: "revise", version: initial, instruction: "压缩" })).rejects.toThrow("没有改变 Markdown");
+		expect(workflow.view().draft!.version).toBe(initial);
+		const base = await deps.generate("fixture");
+		deps.generate.mockResolvedValueOnce({ ...base, topics: base.topics.map(topic => ({ ...topic, detail: "修订后的讲解" })) });
+		await workflow.dispatch({ action: "revise", version: initial, instruction: "修改讲解" });
 		expect(workflow.view().draft!.version).not.toBe(initial);
 		expect(deps.print).toHaveBeenCalledTimes(2);
 		await expect(workflow.deliver(proof, true)).rejects.toThrow();
@@ -275,7 +283,7 @@ describe("Cheat Sheet workflow", () => {
 		await workflow.dispatch({ action: "generate" });
 		const base = await deps.generate("fixture");
 		for (const [instruction, visibility] of [["删除出处行", false], ["压缩", undefined], ["恢复出处", true]] as const) {
-			deps.generate.mockResolvedValueOnce({ ...base, showSourceLines: visibility });
+			deps.generate.mockResolvedValueOnce({ ...base, topics: base.topics.map(topic => ({ ...topic, detail: instruction })), showSourceLines: visibility });
 			await workflow.dispatch({ action: "revise", version: workflow.view().draft!.version, instruction });
 			const markdown = await workflow.savedMarkdown(workflow.view().draft!.version);
 			expect(markdown?.includes("出处：")).toBe(visibility === true);

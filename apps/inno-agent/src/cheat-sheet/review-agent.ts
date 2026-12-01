@@ -61,12 +61,22 @@ export async function reviewTurn(options: {
 			},
 			{
 				name: "revise_cheat_sheet", label: "修改当前 Cheat Sheet", description: "按用户本轮请求调用生成器保存修订",
-				parameters: Type.Object({ clarification: Type.Optional(Type.String({ maxLength: 1000 })) }),
-				async execute(_id, { clarification }) {
+				parameters: Type.Object({ clarification: Type.Optional(Type.String({ maxLength: 1000 })),
+					showSourceLines: Type.Optional(Type.Boolean({ description: "只要求隐藏或恢复出处行时填写" })),
+					preference: Type.Optional(Type.Object({ conflictTitle: Type.String(), claim: Type.String() }, { description: "用户选用待核对说法时填写其冲突标题和候选说法原文" })),
+				}),
+				async execute(_id, { clarification, showSourceLines, preference }) {
 					if (attempted) throw new Error("本轮已经调用过保存工具");
 					attempted = true;
 					try {
-						await workflow.dispatch({ action: "revise", instruction: [input, clarification].filter(Boolean).join("\n").slice(0, 5000), version });
+						if (preference) {
+							const conflicts = workflow.view().draft?.conflicts ?? [];
+							const index = conflicts.findIndex(item => item.title === preference.conflictTitle);
+							const candidate = conflicts[index]?.possible?.candidates.findIndex(item => item.claim === preference.claim);
+							await workflow.dispatch({ action: "reviewPreference", version, index, candidate });
+						} else if (typeof showSourceLines === "boolean") {
+							await workflow.dispatch({ action: "reviewPreference", version, showSourceLines });
+						} else await workflow.dispatch({ action: "revise", instruction: [input, clarification].filter(Boolean).join("\n").slice(0, 5000), version });
 						if (workflow.view().draft?.version === version) throw new Error("草稿没有更新");
 						emit({ type: "saved" });
 					} catch (error) {
