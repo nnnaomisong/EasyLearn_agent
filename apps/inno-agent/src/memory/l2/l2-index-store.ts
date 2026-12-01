@@ -52,6 +52,19 @@ export interface L2LexHit {
 	bm25: number;
 }
 
+export interface WikiVectorChunk {
+	heading: string;
+	text: string;
+	vector: Float32Array;
+}
+
+export interface StoredWikiVector extends WikiVectorChunk {
+	path: string;
+	title: string;
+	sourceIds: string[];
+	contentHash: string;
+}
+
 // node:sqlite has no stable public type export across Node versions; we keep
 // the surface we use minimal and locally typed (mirrors l3/sqlite-store.ts).
 interface SqliteStatement {
@@ -115,6 +128,26 @@ CREATE TABLE IF NOT EXISTS index_state (
 	mtime_ms INTEGER NOT NULL,
 	updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS wiki_vectors (
+	path TEXT NOT NULL REFERENCES pages(path) ON DELETE CASCADE,
+	ordinal INTEGER NOT NULL,
+	heading TEXT NOT NULL,
+	excerpt TEXT NOT NULL,
+	content_hash TEXT NOT NULL,
+	version TEXT NOT NULL,
+	dimensions INTEGER NOT NULL,
+	embedding BLOB NOT NULL,
+	PRIMARY KEY (path, ordinal)
+);
+
+-- Invalidate evidence in the same statement that changes the page hash.
+CREATE TRIGGER IF NOT EXISTS wiki_vectors_invalidate
+AFTER UPDATE OF content_hash ON pages
+WHEN old.content_hash <> new.content_hash
+BEGIN
+	DELETE FROM wiki_vectors WHERE path = new.path;
+END;
 `;
 
 /**
@@ -266,6 +299,57 @@ export class L2IndexStore {
 			.get(path) as { content_hash?: string; mtime_ms?: number } | undefined;
 		if (!row) return null;
 		return { contentHash: String(row.content_hash ?? ""), mtimeMs: Number(row.mtime_ms ?? 0) };
+	}
+
+	getVectorPage(path: string): { title: string; body: string; contentHash: string } | null {
+		const row = this.db.prepare("SELECT title, body, content_hash FROM pages WHERE path = ?").get(path);
+		return row ? { title: String(row.title), body: String(row.body), contentHash: String(row.content_hash) } : null;
+	}
+
+	hasWikiVectors(version?: string, path?: string): boolean {
+		const sql = `SELECT 1 FROM wiki_vectors v JOIN pages p ON p.path = v.path AND p.content_hash = v.content_hash
+			WHERE (? IS NULL OR v.version = ?)`;
+		return Boolean(path === undefined
+			? this.db.prepare(sql + " LIMIT 1").get(version ?? null, version ?? null)
+			: this.db.prepare(sql + " AND v.path = ? LIMIT 1").get(version ?? null, version ?? null, path));
+	}
+
+	replaceWikiVectors(path: string, contentHash: string, version: string, chunks: WikiVectorChunk[]): boolean {
+		this.db.exec("BEGIN IMMEDIATE");
+		try {
+			const current = this.getVectorPage(path)?.contentHash === contentHash;
+			if (current) {
+				this.db.prepare("DELETE FROM wiki_vectors WHERE path = ?").run(path);
+				const insert = this.db.prepare(`INSERT INTO wiki_vectors
+					(path, ordinal, heading, excerpt, content_hash, version, dimensions, embedding)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+				chunks.forEach(({ heading, text, vector }, i) => insert.run(
+					path, i, heading, text, contentHash, version, vector.length,
+					new Uint8Array(vector.buffer, vector.byteOffset, vector.byteLength),
+				));
+			}
+			this.db.exec("COMMIT");
+			return current;
+		} catch (err) {
+			this.db.exec("ROLLBACK");
+			throw err;
+		}
+	}
+
+	readWikiVectors(version: string): StoredWikiVector[] {
+		return this.db.prepare(`SELECT v.path, v.heading, v.excerpt, v.content_hash, v.dimensions, v.embedding, p.title, p.source_ids
+			FROM wiki_vectors v JOIN pages p ON p.path = v.path AND p.content_hash = v.content_hash
+			WHERE v.version = ? ORDER BY v.path, v.ordinal`).all(version).map((row) => {
+			const bytes = row.embedding;
+			if (!(bytes instanceof Uint8Array) || bytes.length !== Number(row.dimensions) * Float32Array.BYTES_PER_ELEMENT) {
+				throw new Error("Invalid stored Wiki embedding");
+			}
+			return {
+				path: String(row.path), title: String(row.title), heading: String(row.heading),
+				text: String(row.excerpt), contentHash: String(row.content_hash), sourceIds: parseJsonArray(row.source_ids),
+				vector: new Float32Array(Uint8Array.from(bytes).buffer),
+			};
+		});
 	}
 
 	setIndexState(path: string, contentHash: string, mtimeMs: number): void {

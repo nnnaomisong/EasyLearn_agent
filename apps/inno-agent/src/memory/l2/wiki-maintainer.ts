@@ -56,7 +56,7 @@ export function serializeFrontmatter(fm: WikiPageFrontmatter): string {
 }
 
 export function parseFrontmatter(content: string): { frontmatter: WikiPageFrontmatter | null; body: string } {
-	const match = content.match(/^---\n([\s\S]*?)\n---\n?([\s\S]*)$/);
+	const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)([\s\S]*)$/);
 	if (!match) return { frontmatter: null, body: content };
 
 	const body = match[2];

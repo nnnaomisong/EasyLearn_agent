@@ -15,6 +15,7 @@ import { CheckInStore } from "../checkins/check-in-store.js";
 import { createSchedulerTools } from "../scheduler/scheduler-tools.js";
 import { createChannelTools } from "../channels/channel-tools.js";
 import { createL2Tools } from "../memory/l2/l2-tools.js";
+import { WIKI_ANSWER_POLICY } from "../memory/l2/wiki-query.js";
 import { getL2Memory } from "../memory/l2/l2-memory.js";
 import { createL3Tools, formatRecallForPrompt, getL3Memory } from "../memory/l3/l3-tools.js";
 import { createPracticeTools } from "./practice-tools.js";
@@ -192,7 +193,7 @@ const INNO_SLASH_COMMANDS: InnoSlashCommand[] = [
 		description: "检索 L2 Wiki 知识库并回答问题。用法: /wiki <问题>",
 		buildMessage: (query) =>
 			query
-				? `请使用 l2_query 工具检索 Wiki 知识库，并结合检索结果回答：${query}`
+				? `请把下面的原始问题传给 l2_query 检索 Wiki。${WIKI_ANSWER_POLICY}\n\n${query}`
 				: "请使用 l2_query 工具查看 Wiki 知识库的索引概览，告诉我里面都归档了哪些内容。",
 	},
 	{

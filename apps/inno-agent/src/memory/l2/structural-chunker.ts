@@ -1,6 +1,7 @@
 export interface StructuralChunkOptions {
 	targetChars?: number;
 	overlapChars?: number;
+	preferParagraphs?: boolean;
 }
 
 export interface SemanticSourceChunk {
@@ -16,7 +17,12 @@ const DEFAULT_TARGET_CHARS = 24_000;
 const DEFAULT_OVERLAP_CHARS = 400;
 const MIN_CHUNK_RATIO = 0.6;
 
-function lastBoundary(content: string, start: number, hardEnd: number): number {
+function lastBoundary(content: string, start: number, hardEnd: number, preferParagraphs = false): number {
+	if (preferParagraphs) {
+		const breaks = [...content.slice(start, hardEnd).matchAll(/\n[\t \r]*\n/g)];
+		const paragraph = breaks.at(-1)?.index ?? -1;
+		if (paragraph > 0) return start + paragraph + 1;
+	}
 	const minEnd = Math.min(hardEnd, start + Math.floor((hardEnd - start) * MIN_CHUNK_RATIO));
 	const window = content.slice(minEnd, hardEnd);
 	const candidates = [
@@ -50,11 +56,63 @@ export function splitStructuralChunks(content: string, options: StructuralChunkO
 	let cursor = 0;
 	while (cursor < content.length) {
 		const hardEnd = Math.min(content.length, cursor + targetChars);
-		const end = hardEnd < content.length ? lastBoundary(content, cursor, hardEnd) : hardEnd;
+		let end = hardEnd < content.length ? lastBoundary(content, cursor, hardEnd, options.preferParagraphs) : hardEnd;
+		if (options.preferParagraphs) {
+			end = Math.min(end, hardEnd);
+			// Do not split a Unicode surrogate pair at the hard character limit.
+			const next = content.charCodeAt(end);
+			if (next >= 0xdc00 && next <= 0xdfff) end--;
+		}
 		const chunkStart = chunks.length === 0 ? cursor : Math.max(0, cursor - overlapChars);
 		chunks.push(content.slice(chunkStart, end));
 		cursor = end > cursor ? end : hardEnd;
 	}
+	return chunks;
+}
+
+export const WIKI_VECTOR_CHUNK_VERSION = "sections-v1";
+
+/** Keep each evidence fragment inside one Markdown section, with no overlap. */
+export function splitWikiSections(body: string, title: string): Array<{ heading: string; text: string }> {
+	const chunks: Array<{ heading: string; text: string }> = [];
+	const headings: string[] = [];
+	let start = 0;
+	let fence: string | undefined;
+	const flush = (end: number) => {
+		const section = body.slice(start, end);
+		const heading = headings.filter(Boolean).join(" > ") || title;
+		for (const text of splitStructuralChunks(section, { targetChars: 1_600, overlapChars: 0, preferParagraphs: true })) {
+			if (text.trim()) chunks.push({ heading, text });
+		}
+	};
+
+	const lines = [...body.matchAll(/[^\n]*(?:\n|$)/g)];
+	for (let i = 0; i < lines.length; i++) {
+		const { 0: line, index } = lines[i];
+		const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line.trimEnd());
+		if (fence) {
+			if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
+				fence = undefined;
+			}
+			continue;
+		}
+		if (marker) {
+			fence = marker[1];
+			continue;
+		}
+		const atx = /^ {0,3}(#{1,6})[ \t]+(.*)$/.exec(line.trimEnd());
+		const setext = !atx && /^ {0,3}\S/.test(line) && !/^ {0,3}(?:[-*+]\s|>|#)/.test(line)
+			? /^ {0,3}(=+|-+)[ \t]*$/.exec(lines[i + 1]?.[0].trimEnd() ?? "")
+			: null;
+		if (!atx && !setext) continue;
+		flush(index);
+		const depth = atx ? atx[1].length : setext?.[1][0] === "=" ? 1 : 2;
+		headings.length = depth - 1;
+		headings[depth - 1] = atx ? atx[2].replace(/[ \t]+#+$/, "").trim() : line.trim();
+		if (setext) i++;
+		start = lines[i].index + lines[i][0].length;
+	}
+	flush(body.length);
 	return chunks;
 }
 

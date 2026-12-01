@@ -18,7 +18,8 @@ import {
 	ensureL2Directories,
 	readMaintenanceContext,
 } from "./wiki-maintainer.js";
-import { queryWikiHybridDetailed } from "./wiki-query.js";
+import { queryWikiHybridDetailed, WIKI_ANSWER_POLICY } from "./wiki-query.js";
+import { reviewWikiEvidence } from "./wiki-evidence-review.js";
 import { summarizeContent } from "./summarizer.js";
 import { generateRichWikiPages } from "./wiki-generator.js";
 import { maintainLinkedWikiPages } from "./wiki-linker.js";
@@ -461,26 +462,29 @@ export function createL2Tools(
 		label: "查询 L2 Wiki",
 		description:
 			"查询 L2 Wiki 知识库。当需要回答与已归档学习资料相关的问题时调用。" +
-			"先读取索引，再定位和读取相关页面，综合回答。" +
+			WIKI_ANSWER_POLICY +
 			"参数 query 可省略或留空字符串，此时返回 Wiki 索引概览（用于查看有哪些内容）。",
 		parameters: Type.Object({
 			query: Type.Optional(
 				Type.String({
 					default: "",
 					description:
-						"查询关键词或问题，如「Python async」「上次读的论文」。留空或省略则返回 Wiki 索引概览。",
+						"传入用户的原始问题或关键词，如「Python async」。留空或省略则返回 Wiki 索引概览。",
 				}),
 			),
 		}),
-		async execute(_toolCallId, params) {
+		async execute(_toolCallId, params, signal, _onUpdate, ctx) {
 			if (isEnabled && !isEnabled()) return l2DisabledResult();
-			ensureL2Directories(l2DataDir);
 			const query = params.query ?? "";
-			const result = await queryWikiHybridDetailed(l2Memory, query);
-			appendLog(l2DataDir, "query", query, "- L2 query executed through l2_query.");
+			const { text, ...details } = await queryWikiHybridDetailed(l2Memory, query,
+				(question, candidates) => reviewWikiEvidence(question, candidates, ctx, signal));
+			if (isEnabled && !isEnabled()) return l2DisabledResult();
+			const fallbackNotice = details.vectorFallback
+				? "向量检索本次不可用，以下为关键词回退结果。若回退未找到直接依据，无法确认 Wiki 收录情况。\n\n"
+				: "";
 			return {
-				content: [{ type: "text" as const, text: result.text }],
-				details: { disabled: false, mode: result.mode, hits: result.hits },
+				content: [{ type: "text" as const, text: fallbackNotice + text }],
+				details: { disabled: false, ...details },
 			};
 		},
 	});

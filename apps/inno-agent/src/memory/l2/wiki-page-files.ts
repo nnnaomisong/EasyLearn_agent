@@ -11,6 +11,12 @@ const ROOT_NON_PAGE_FILES = new Set([
 	"wiki/PURPOSE.md",
 ]);
 
+export function isWikiContentPath(path: string): boolean {
+	return /^wiki\/(?:[^/]+\/)*[^/]+\.md$/.test(path) &&
+		!path.includes("\\") && !path.split("/").some((part) => part === "." || part === "..") &&
+		!ROOT_NON_PAGE_FILES.has(path);
+}
+
 /**
  * Enumerate wiki content recursively instead of assuming a fixed set of
  * built-in folders. Schema-defined page types may live in arbitrary safe
@@ -30,7 +36,7 @@ export function listWikiPagePaths(l2DataDir: string): string[] {
 			const relativePath = `${relativeDir}/${entry.name}`.replaceAll("\\", "/");
 			if (entry.isDirectory()) {
 				visit(join(absoluteDir, entry.name), relativePath);
-			} else if (entry.isFile() && entry.name.endsWith(".md") && !ROOT_NON_PAGE_FILES.has(relativePath)) {
+			} else if (entry.isFile() && isWikiContentPath(relativePath)) {
 				paths.push(relativePath);
 			}
 		}
@@ -50,7 +56,7 @@ export async function listWikiPagePathsAsync(l2DataDir: string): Promise<string[
 		for (const entry of entries) {
 			const relativePath = `${relativeDir}/${entry.name}`;
 			if (entry.isDirectory()) await visit(relativePath);
-			else if (entry.isFile() && entry.name.endsWith(".md") && !ROOT_NON_PAGE_FILES.has(relativePath)) paths.push(relativePath);
+			else if (entry.isFile() && isWikiContentPath(relativePath)) paths.push(relativePath);
 		}
 	};
 	await visit("wiki");

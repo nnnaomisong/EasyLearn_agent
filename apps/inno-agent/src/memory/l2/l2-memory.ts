@@ -14,9 +14,16 @@
  */
 
 import { logger } from "../../logger.js";
-import { openL2IndexStore, type L2IndexStore } from "./l2-index-store.js";
-import { indexAllPages, indexPage, removePageFromIndex } from "./l2-indexer.js";
+import { setTimeout as delay } from "node:timers/promises";
+import { openL2IndexStore, type L2IndexStore, type WikiVectorChunk } from "./l2-index-store.js";
+import { indexAllPages, indexPage, readWikiPageHash, removePageFromIndex } from "./l2-indexer.js";
 import { searchL2, type L2SearchResult } from "./l2-search.js";
+import { splitWikiSections } from "./structural-chunker.js";
+import { TemporaryWikiEmbeddingError, WikiEmbeddings } from "./wiki-embeddings.js";
+import { isWikiContentPath } from "./wiki-page-files.js";
+import { rankWikiVectors, type WikiVectorHit } from "./wiki-vector-search.js";
+
+const EMBEDDING_BATCH_SIZE = 8;
 
 export class L2Memory {
 	private store: L2IndexStore | null = null;
@@ -24,8 +31,13 @@ export class L2Memory {
 	private indexQueue: Promise<unknown> = Promise.resolve();
 	private backfilled = false;
 	private backfillPromise: Promise<void> | null = null;
+	private readonly pendingVectors = new Set<string>();
+	private vectorWorker: Promise<void> | null = null;
 
-	constructor(private readonly l2DataDir: string) {}
+	constructor(
+		private readonly l2DataDir: string,
+		private readonly embeddings = WikiEmbeddings.fromEnv(),
+	) {}
 
 	private async ensureStore(): Promise<L2IndexStore | null> {
 		// Concurrent searches must await the same open, rather than observe a temporary null.
@@ -50,6 +62,10 @@ export class L2Memory {
 
 	get dataDir(): string {
 		return this.l2DataDir;
+	}
+
+	get vectorEnabled(): boolean {
+		return this.embeddings !== null;
 	}
 
 	/**
@@ -78,6 +94,7 @@ export class L2Memory {
 		try {
 			const { indexed, pruned } = await this.enqueueIndex(() => indexAllPages(store, this.l2DataDir));
 			this.backfilled = true;
+			if (this.embeddings) this.scheduleVectors(store, store.listIndexedPaths());
 			if (indexed > 0 || pruned > 0) logger.info(`[L2] backfill indexed ${indexed} page(s), pruned ${pruned}.`);
 		} catch (err) {
 			logger.warn({ err }, `[L2] backfill failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -90,6 +107,7 @@ export class L2Memory {
 		if (!store) return false;
 		try {
 			await this.enqueueIndex(() => indexAllPages(store, this.l2DataDir));
+			if (this.embeddings) this.scheduleVectors(store, store.listIndexedPaths());
 			return true;
 		} catch (err) {
 			logger.warn({ err }, `[L2] reconciliation failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -103,6 +121,114 @@ export class L2Memory {
 		const store = await this.ensureStore();
 		if (!store) return;
 		await this.enqueueIndex(() => indexPage(store, this.l2DataDir, wikiPath));
+		this.scheduleVectors(store, [wikiPath]);
+	}
+
+	private scheduleVectors(store: L2IndexStore, paths: string[]): void {
+		const embeddings = this.embeddings;
+		if (!embeddings || this.store !== store) return;
+		for (const path of paths) {
+			if (isWikiContentPath(path)) this.pendingVectors.add(path);
+		}
+		if (!this.vectorWorker && this.pendingVectors.size) {
+			this.vectorWorker = this.indexPendingVectors(store, embeddings);
+		}
+	}
+
+	private async indexPendingVectors(store: L2IndexStore, embeddings: WikiEmbeddings): Promise<void> {
+		// Yield before draining so the existing index operation can finish.
+		await Promise.resolve();
+		try {
+			for (const path of this.pendingVectors) {
+				if (this.store !== store) return;
+				this.pendingVectors.delete(path);
+				try {
+					await this.indexWikiVectors(store, embeddings, path).catch(async (error: unknown) => {
+						if (!(error instanceof TemporaryWikiEmbeddingError)) throw error;
+						// Tags can succeed while embed returns a transient 503. Retry once
+						// outside the write queue, starting from the current page snapshot.
+						await delay(300);
+						if (this.store === store) await this.indexWikiVectors(store, embeddings, path);
+					});
+				} catch {
+					logger.warn("[L2] Wiki vector indexing failed; page can be retried on the next index sync.");
+				}
+			}
+		} finally {
+			if (this.store === store) this.vectorWorker = null;
+		}
+	}
+
+	private async indexWikiVectors(store: L2IndexStore, embeddings: WikiEmbeddings, path: string): Promise<void> {
+		const page = store.getVectorPage(path);
+		if (!page) return;
+		const sections = splitWikiSections(page.body, page.title);
+		if (!sections.length) return; // A changed/empty page already invalidated its old rows.
+		const version = await embeddings.version();
+		if (this.store !== store || store.hasWikiVectors(version, path)) return;
+
+		const chunks: WikiVectorChunk[] = [];
+		for (let i = 0; i < sections.length; i += EMBEDDING_BATCH_SIZE) {
+			const batch = sections.slice(i, i + EMBEDDING_BATCH_SIZE);
+			const vectors = await embeddings.embed(batch.map(({ heading, text }) => `${page.title}\n${heading}\n\n${text}`), version);
+			if (this.store !== store) return;
+			if (chunks.length && chunks[0].vector.length !== vectors[0].length) {
+				throw new Error("Wiki embedding dimensions changed between batches");
+			}
+			chunks.push(...batch.map((section, index) => ({ ...section, vector: vectors[index] })));
+		}
+
+		await this.enqueueIndex(async () => {
+			// Disk may have changed even before the edit/delete reaches the SQLite queue.
+			if (this.store !== store || await readWikiPageHash(this.l2DataDir, path) !== page.contentHash) return;
+			if (this.store === store && store.replaceWikiVectors(path, page.contentHash, version, chunks)) {
+				logger.debug({ chunks: chunks.length }, "[L2] Wiki page vectors ready");
+			}
+		});
+	}
+
+	/** null signals legacy fallback. An empty array is a successful search with insufficient evidence. */
+	async searchVector(query: string, limit = 3): Promise<WikiVectorHit[] | null> {
+		const embeddings = this.embeddings;
+		if (!embeddings || !query.trim()) return null;
+		const started = performance.now();
+		try {
+			const store = await this.ensureStore();
+			if (!store?.hasWikiVectors()) return null;
+			const version = await embeddings.version();
+			if (this.store !== store || !store.hasWikiVectors(version)) return null;
+			const [vector] = await embeddings.embed([query], version);
+			if (this.store !== store) return null;
+			// Read after embedding so a concurrent edit or removal cannot reuse a pre-request snapshot.
+			const rows = store.readWikiVectors(version);
+			if (!rows.length) return null;
+			const hits: WikiVectorHit[] = [];
+			const diskHashes = new Map<string, string | null>();
+			for (const hit of rankWikiVectors(vector, rows, embeddings.minScore)) {
+				if (!diskHashes.has(hit.path)) diskHashes.set(hit.path, await readWikiPageHash(this.l2DataDir, hit.path));
+				if (diskHashes.get(hit.path) === hit.contentHash) hits.push(hit);
+				if (hits.length >= limit) break;
+			}
+			if (this.store !== store) return null;
+			const current = hits.filter((hit) => store.getIndexState(hit.path)?.contentHash === hit.contentHash);
+			logger.debug({ ms: Math.round(performance.now() - started), hits: current.length }, "[L2] Wiki vector search");
+			return current;
+		} catch {
+			logger.debug({ ms: Math.round(performance.now() - started) }, "[L2] Wiki vector search unavailable; using legacy retrieval");
+			return null;
+		}
+	}
+
+	async revalidateVectorHits<T extends Pick<WikiVectorHit, "path" | "contentHash">>(hits: readonly T[]): Promise<T[]> {
+		const store = this.store;
+		if (!store || !hits.length) return [];
+		const diskHashes = new Map<string, string | null>();
+		for (const { path } of hits) {
+			if (!diskHashes.has(path)) diskHashes.set(path, await readWikiPageHash(this.l2DataDir, path));
+		}
+		if (this.store !== store) return [];
+		return hits.filter(({ path, contentHash }) =>
+			diskHashes.get(path) === contentHash && store.getIndexState(path)?.contentHash === contentHash);
 	}
 
 	/**
@@ -147,6 +273,8 @@ export class L2Memory {
 		this.indexQueue = Promise.resolve();
 		this.backfilled = false;
 		this.backfillPromise = null;
+		this.vectorWorker = null;
+		this.pendingVectors.clear();
 	}
 }
 

@@ -28,6 +28,8 @@ npm run server -- --home ./runtime --workspace ./workspace --port 3000
 
 在终端按 `Ctrl+C` 停止服务。可用 `CHEAT_SHEET_CHROME` 指定浏览器可执行文件。其他配置见 [快速开始](./QUICKSTART.md)。
 
+课程 Wiki 的本地向量检索、启动器和评测步骤见 [Wiki 向量检索](./docs/WIKI_VECTOR_RAG.md)。
+
 ## 项目来源
 
 本项目由 [nnnaomisong](https://github.com/nnnaomisong) 维护，复用了 [Inno Agent](https://github.com/hhyqhh/inno-agent) 的 Agent Runtime 和三层记忆，并在此基础上开发了 Cheat Sheet 制作流程。见 [MIT 许可证](./LICENSE)。

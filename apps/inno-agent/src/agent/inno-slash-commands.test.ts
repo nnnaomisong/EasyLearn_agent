@@ -60,6 +60,8 @@ describe("expandInnoSlashCommand", () => {
 		const expanded = expandInnoSlashCommand("/wiki 贝叶斯定理的笔记在哪？");
 		expect(expanded).toContain("l2_query");
 		expect(expanded).toContain("贝叶斯定理的笔记在哪？");
+		expect(expanded).toContain("没有可用证据时直接作答");
+		expect(expanded).toContain("询问 Wiki 收录情况");
 	});
 
 	it("expands a bare /wiki into an index overview request", () => {

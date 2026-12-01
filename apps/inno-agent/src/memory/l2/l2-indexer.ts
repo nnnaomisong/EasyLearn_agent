@@ -30,15 +30,25 @@ function inferTypeFromPath(wikiPath: string): string {
 	return "source-summary";
 }
 
-/**
- * Index one wiki page by its wiki-relative path. Returns true if the store was
- * written (false when the file is missing/empty or unchanged since last index).
- */
+export async function readWikiPageHash(l2DataDir: string, wikiPath: string): Promise<string | null> {
+	const abs = await resolveContainedPathAsync(l2DataDir, wikiPath);
+	if (!abs) return null;
+	const content = await readTextAsync(abs);
+	return content.trim() ? contentHashOf(content) : null;
+}
+
+/** Index one wiki page. Returns true when the index changed. */
 export async function indexPage(store: L2IndexStore, l2DataDir: string, wikiPath: string): Promise<boolean> {
 	const abs = await resolveContainedPathAsync(l2DataDir, wikiPath);
 	if (!abs) return false;
 	const content = await readTextAsync(abs);
-	if (!content.trim()) return false;
+	if (!content.trim()) {
+		// An emptied file can still be present in the backfill enumeration.
+		// Remove its old index so it cannot supply evidence after the edit.
+		if (!store.getIndexState(wikiPath)) return false;
+		store.deletePage(wikiPath);
+		return true;
+	}
 
 	const hash = contentHashOf(content);
 	const prev = store.getIndexState(wikiPath);

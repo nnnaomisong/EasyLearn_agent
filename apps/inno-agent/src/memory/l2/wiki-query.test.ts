@@ -26,6 +26,7 @@ describe("structured Wiki query results", () => {
 		writeText(join(root, "wiki/concepts/retrieval.md"), "# 检索练习\n\n正文");
 		const memory = {
 			dataDir: root,
+			searchVector: async () => null,
 			search: async () => [{
 				path: "wiki/concepts/retrieval.md",
 				title: "检索练习",

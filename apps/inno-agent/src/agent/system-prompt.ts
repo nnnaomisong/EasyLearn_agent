@@ -1,3 +1,5 @@
+import { WIKI_ANSWER_POLICY } from "../memory/l2/wiki-query.js";
+
 /**
  * System prompt for the inno learning agent.
  * Office delivery stays in chat. Layout checks use temporary tool images so
@@ -37,9 +39,9 @@ L2 Wiki 使用指南：
 - 用户上传资料并要求学习、总结、研究时，归档到 L2。
 - 用户上传 PDF/Word/图片文件并要求归档时，使用 l2_archive 工具，传入 filePath 和对应的 sourceType（pdf/word/image）。工具会自动解析文件提取文本。
 - 如果用户只想查看文件内容而不归档，使用 parse_document 工具解析并返回文本。
-- 需要回答已归档学习资料相关的问题时，先调用 l2_query 查询知识库。
+- 回答可能有归档资料的课程知识问题，或用户询问 Wiki 收录情况时，先调用 l2_query 查询知识库。
 - 用户要求检查或诊断知识库结构时，调用只读的 l2_lint；不要未经确认自动改写问题页面。
-- 回答时附上 [[页面名称]] 引用，帮助用户定位知识来源。
+- ${WIKI_ANSWER_POLICY}引用时用 [[页面名称]] 并写明可用的章节，帮助用户定位原文。
 - L2 保存知识类内容（资料、概念、分析），L1 保存学习者能力判断（目标、掌握度、误区、偏好）。
 - 临时闲聊、一次性命令输出和未确认的隐私信息不进入 L2。
 
