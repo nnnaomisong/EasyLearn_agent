@@ -31,6 +31,7 @@ type PossibleConflict = { issue: string; candidates: Array<{ claim: string; cond
 type Conflict = Finding & { options?: [ConflictOption, ConflictOption]; selected?: 0 | 1 | 2 | "omit"; exam?: ConflictOption; possible?: PossibleConflict };
 type ConflictReview = { status: "clear" } | { status: "conflict" | "uncertain"; issue: string };
 type Draft = {
+	showSourceLines?: boolean;
 	layoutProposal?: { landscape?: boolean; columns?: number; font?: PrintSettings["font"] };
 	version: string; topics: Topic[]; excluded: Finding[]; conflicts: Conflict[];
 	clarification: string; changes: string; readingNotes?: string; evidence?: EvidenceResult; conflictReview?: ConflictReview; webReviewNotes?: true;
@@ -194,12 +195,12 @@ function effectiveTopics(draft: Draft): Topic[] {
 	return topics;
 }
 
-function printBody(topics: Topic[], omissions: number[], name = "考试速查", locations?: Map<string, string>) {
+function printBody(topics: Topic[], omissions: number[], name = "考试速查", locations?: Map<string, string>, showSourceLines = true) {
 	const title = name.replace(/[\\`*_{}\[\]()#+\-.!|<>$]/g, "\\$&");
 	return `# ${title}\n\n` + topics.map(({ title, core, detail, example, sources, optional }, index) => {
 		const references = sources.filter((id) => !id.startsWith("W")).flatMap((id) => locations?.get(id) ?? []);
 		return [`## ${title}${locations && optional ? "（选读）" : ""}`, core, !omissions.includes(index) && detail, locations && example,
-			references.length && `出处：${[...new Set(references)].join("；")}`].filter(Boolean).join("\n\n");
+			showSourceLines && references.length && `出处：${[...new Set(references)].join("；")}`].filter(Boolean).join("\n\n");
 	}).join("\n\n").replace(INLINE_CITATION, "");
 }
 
@@ -219,7 +220,7 @@ function webDraftBody(draft: Draft, name: string | undefined, sources: Source[],
 			return [
 				`### ${conflict.possible ? "可能冲突" : "冲突待选"} · ${conflict.title}`,
 				conflict.reason, conflict.possible?.issue,
-				locations.length > 0 && `相关出处：${locations.join("；")}`,
+				draft.showSourceLines !== false && locations.length > 0 && `相关出处：${locations.join("；")}`,
 				...options.map(({ claim, condition, source }) => {
 					const reference = source && where.get(source);
 					return `- 候选说法：${[claim, condition, reference].filter(Boolean).join(" · ")}`;
@@ -227,7 +228,7 @@ function webDraftBody(draft: Draft, name: string | undefined, sources: Source[],
 			];
 		}),
 	].filter(Boolean);
-	const body = printBody(effectiveTopics(draft), [], name, where);
+	const body = printBody(effectiveTopics(draft), [], name, where, draft.showSourceLines);
 	return notes.length ? `${body}\n\n## 待核对与阅读说明\n\n${notes.join("\n\n")}`.replace(INLINE_CITATION, "") : body;
 }
 
@@ -304,7 +305,7 @@ function draftText(draft: Draft, sources: Source[]) {
 	return [
 		...effectiveTopics(draft).map((t) => [
 			`## ${t.title}${t.optional ? "（选读）" : ""}`,
-		t.core, t.detail, t.example, `出处：${t.sources.map((id) => where.get(id)).join("；")}`,
+		t.core, t.detail, t.example, draft.showSourceLines !== false && `出处：${t.sources.map((id) => where.get(id)).join("；")}`,
 		].filter(Boolean).join("\n\n")),
 		...(draft.excluded.length ? ["## 排除依据", ...draft.excluded.map((item) =>
 			`- ${item.title}：${item.reason}（${item.sources.map((id) => where.get(id)).join("；")}）`)] : []),
@@ -655,6 +656,7 @@ export class CheatSheetWorkflow {
 					: "冲突证据必须提供两方逐字引文和适用条件。条件不明时填写 clarification。",
 				"可补传的 OCR、公式、例题缺口填非阻塞 readingNotes（字符串数组）或正文，不得混入 clarification。学生确认按已读资料继续时，即使发现新的抽取缺口，也可先生成并保留说明。",
 				'只返回 JSON。topics、excluded、conflicts 均为数组，无条目用空数组。excluded 每项及 conflicts 的基础字段为 {title: 字符串, reason: 字符串, sources: 资料 ID 字符串数组}。结构为 {"topics":[{"title":"","core":"","detail":"","sources":["S1:P1"],"optional":false}],"excluded":[],"conflicts":[],"clarification":"","changes":""}。',
+				...(draft && this.web ? ["用户要求删除或隐藏正文出处行时，在返回 JSON 顶层填 showSourceLines: false；要求恢复时填 true。其余改稿省略该字段。始终保留 sources；只改显示时保留全部主题与正文。"] : []),
 				"改稿输入的 selectedClaims 是已保存的采用口径、逐字原文及出处。保持这些决定，普通改稿不可代替学生改选。",
 				...(savedWiki.length ? ["savedWiki 仅支持初稿已引用它的同名主题。保留仍在使用的 Wiki 出处；删除对应内容时可移除引用。不能用 Wiki 证明课件冲突或作为考试范围依据。"] : []),
 				JSON.stringify({ scope: inputs.scope, settings: inputs.settings, sources: sourceText,
@@ -665,6 +667,11 @@ export class CheatSheetWorkflow {
 			const output = showProgress ? await this.deps.generate(prompt, stream, undefined, "initial-web-draft") : await this.deps.generate(prompt);
 			if (this.generation?.phase === "draft") this.generation = { ...this.generation, phase: "check" };
 			let next = this.web ? parseDraft(output, revisionSources, true) : await this.parseGeneratedDraft(output, sources);
+			// Source lines are generated during rendering. Keep their visibility across revisions independently of evidence IDs.
+			if (draft && this.web) {
+				const visibility = (output as Partial<Draft>).showSourceLines;
+				next.showSourceLines = typeof visibility === "boolean" ? visibility : draft.showSourceLines;
+			}
 			const retainedLearning = new Set(draft?.learningTopics);
 			if (draft && this.web) {
 				const wikiIds = new Set(savedWiki.map(({ id }) => id));

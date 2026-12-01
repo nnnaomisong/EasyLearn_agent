@@ -270,6 +270,19 @@ describe("Cheat Sheet workflow", () => {
 		await expect(workflow.deliver(proof, true)).rejects.toThrow();
 	});
 
+	it("retains evidence and source line visibility across Web revisions", async () => {
+		const { workflow, deps } = await setup(undefined, undefined, true);
+		await workflow.dispatch({ action: "generate" });
+		const base = await deps.generate("fixture");
+		for (const [instruction, visibility] of [["删除出处行", false], ["压缩", undefined], ["恢复出处", true]] as const) {
+			deps.generate.mockResolvedValueOnce({ ...base, showSourceLines: visibility });
+			await workflow.dispatch({ action: "revise", version: workflow.view().draft!.version, instruction });
+			const markdown = await workflow.savedMarkdown(workflow.view().draft!.version);
+			expect(markdown?.includes("出处：")).toBe(visibility === true);
+			expect(workflow.view().draft!.topics[0].sources.length).toBeGreaterThan(0);
+		}
+	});
+
 	it("publishes one compressed Web version after testing actual PDF page counts", async () => {
 		const print = vi.fn(async (text: string) => text.includes("附加例子") ? pdf(595, 842, 2) : pdf());
 		const { root, deps } = await setup();
